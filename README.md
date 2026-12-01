@@ -3,6 +3,23 @@
 Zero-training, analytic policy used **only to obtain the organizers' per-milestone
 scoring report** on our first of five allowed submissions. It is not a learned model.
 
+## Published image
+
+```
+ghcr.io/guyuezheng33-ai/ecm327-policy:latest
+linux/amd64 · 10 layers · 72.1 MB compressed
+digest sha256:0250ed1ac34ab319c173d348d2b73c546ba686af982f85e8b1eda50a2ad165d0
+```
+
+Pulls anonymously (verified with an unauthenticated registry token, no `docker login`):
+
+```bash
+docker pull ghcr.io/guyuezheng33-ai/ecm327-policy:latest
+```
+
+If GHCR is unreachable from the evaluation host, the same image is attached to every
+Actions run as `ecm327-policy-image` (`docker save` tarball, 14-day retention).
+
 ## What this policy does
 
 1. Loads `policy/mean_traj.npz` — a 900×19 action trajectory obtained by resampling
@@ -11,11 +28,24 @@ scoring report** on our first of five allowed submissions. It is not a learned m
    to the official 19-dim formula, then clipped).
 2. Serves the official gRPC contract `ecm27.policy.v1.Policy`
    (`GetObservation` / `Step`) using `robofinals/distributed/grpc_policy.py`.
-3. Per environment, replays the mean trajectory from index 0 and holds the final
-   frame after the trajectory ends. `ECM27_TOTAL_STEPS` (default 10500) controls when
-   the process exits.
+3. Per environment, replays the mean trajectory from index 0 and holds the final frame.
+   The replay tempo is **derived, not hardcoded**: the npz stores `duration_s`
+   (median demonstration length, 156.67 s), so the policy steps at
+   `duration / 0.02 = 7833` steps and then holds. A hardcoded step count would
+   replay the task 34 % slower than it was demonstrated.
 
 Deliberately no learning, no vision input, no internet access at runtime.
+
+## Base motion is zeroed on purpose
+
+The 373 demonstrations disagree on wheel direction (different operators, different
+starting offsets). Averaging them leaves a residual base velocity that integrates to
+**+4.10 m of lateral drift and −2.40 rad of yaw over one episode** — the robot would
+leave the workspace and score nothing. The task is in-place manipulation (chamber
+half-width 0.344 m, box centre 0.70 m, fixed reset anchor), so `mean_traj.npz` keeps
+the base channels at zero. `policy/build_mean_traj.py --keep-base` reproduces the
+unfixed trajectory for comparison; the gate checks the net displacement against a
+0.5 m budget.
 
 ## Interface respected
 
