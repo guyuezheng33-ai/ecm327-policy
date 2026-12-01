@@ -1,0 +1,6 @@
+# 统一换行：容器内是 Linux，CRLF 会让 Dockerfile 的续行和 shebang 失效
+* text=auto eol=lf
+*.npz binary
+*.png binary
+*.jpg binary
+*.tar.gz binary
