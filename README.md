@@ -7,8 +7,8 @@ scoring report** on our first of five allowed submissions. It is not a learned m
 
 ```
 ghcr.io/guyuezheng33-ai/ecm327-policy:latest
-linux/amd64 · 10 layers · 72.1 MB compressed
-digest sha256:0250ed1ac34ab319c173d348d2b73c546ba686af982f85e8b1eda50a2ad165d0
+linux/amd64 · 9 layers · 72.3 MB compressed
+digest sha256:40736ca89f303193df646a5be39880a51ff784f32d36782263843e6685d3f647
 ```
 
 Pulls anonymously (verified with an unauthenticated registry token, no `docker login`):
