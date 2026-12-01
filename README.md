@@ -107,8 +107,6 @@ shipped gains are zero, so a future edit cannot silently enable an unvalidated l
 
 ## Layout
 
-## Layout
-
 ```
 Dockerfile                       # python:3.12-slim, offline, ENTRYPOINT python mean_policy.py
 policy/build_mean_traj.py        # rebuild mean_traj.npz from a local dataset root
