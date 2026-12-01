@@ -67,7 +67,18 @@ co-derived.
 ```bash
 python -m pytest tests -q && python -m ruff check policy tests   # 25 tests
 python policy/smoke_local.py --envs 9 --steps 40                 # fake evaluator, no CUDA
-python -m edmg framecheck --source <hdf5_root>                   # same-frame check
+```
+
+Gate side (the contest evidence bundle, not this repo): one command re-derives every published
+number in **78 s** — `scripts/regen_all.ps1` runs framecheck → jointloss → resetcheck →
+policycheck → dossier + claims ledger → `dossier --verify` (11 files, `bad=0`) → submission
+self-check → ruff → 275 tests. Each of the twelve layer verdicts is also emitted as one row of
+`CLAIMS.csv`: claim → evidence file → sha256 prefix → the command that recomputes it, and
+`scripts/check_ledger.py` fails the build if any row claims a verdict without evidence.
+
+```bash
+python -m edmg framecheck --source <hdf5_root>                   # same-frame check; calibration runs too (1 cm offset must fire)
+python -m edmg dossier --root artifacts --ledger CLAIMS.csv      # claim ledger
 python -m edmg dossier --root artifacts --verify                 # hash-check the bundle
 ```
 
