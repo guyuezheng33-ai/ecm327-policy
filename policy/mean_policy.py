@@ -1,0 +1,141 @@
+"""零训练提交策略：回放 373 条真实演示的平均动作轨迹（数据驱动的最弱基线）。
+
+用途不是拿分，而是拿官方逐里程碑反馈：镜像能在评测机上跑通、拿到 13 分制的
+5 段逐项得分，我们才有第一条外部标签。
+
+设计要点：
+- 回放速度对齐官方控制步：服务端 control step = 0.02 s 仿真时间（README 接口契约），
+  所以总步数 = 演示时长 / 0.02。演示时长取 npz 里 build_mean_traj 写入的 duration_s
+  （373 条真机的时长中位），不再手拍一个 10500 步 —— 那是 210 s，比真实演示慢 34%。
+- 每个环境独立计数，按 tempo 把 900 步平均轨迹铺到 total_steps 个控制步。
+- 轨迹走完就保持末帧位姿（不发越界值，避免 INVALID_ARGUMENT 直接丢分）。
+- terminated/truncated 时重置该环境计数。
+- 全程无 GPU、无网络、无模型权重，只有 numpy + 一份 npz。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+import grpc
+import numpy as np
+
+from robofinals.distributed import policy_v1_pb2 as pb
+from robofinals.distributed.grpc_policy import PolicyClient
+
+CONTROL_DT_S = 0.02   # 官方控制步（仿真时间）
+DATA_FPS = 30.0       # ECM 2027 训练数据帧率
+
+FIELD_SHAPES = {
+    "first_person_camera_rgb": (np.uint8, (480, 640, 3)),
+    "left_hand_camera_rgb": (np.uint8, (224, 224, 3)),
+    "right_hand_camera_rgb": (np.uint8, (224, 224, 3)),
+    "actions": (np.dtype("<f4"), (19,)),
+    "joint_pos": (np.dtype("<f4"), (77,)),
+    "joint_vel": (np.dtype("<f4"), (77,)),
+    "eef_pos": (np.dtype("<f4"), (2, 3)),
+    "eef_quat": (np.dtype("<f4"), (2, 4)),
+    "gripper_pos": (np.dtype("<f4"), (2,)),
+}
+ARM_LIMIT = 10.0
+BASE_LIMIT = 10.0
+
+
+def decode(observation):
+    return {name: np.frombuffer(getattr(observation, name), dtype=dtype).reshape(shape).copy()
+            for name, (dtype, shape) in FIELD_SHAPES.items()}
+
+
+class MeanTrajectoryPolicy:
+    def __init__(self, npz_path: str, total_steps: int | None = None):
+        data = np.load(npz_path)
+        self.traj = np.asarray(data["traj"], dtype=np.float32)
+        self.n = len(self.traj)
+        duration = float(np.ravel(data["duration_s"])[0]) if "duration_s" in data else 0.0
+        if duration <= 0:
+            duration = self.n / DATA_FPS
+        self.duration_s = duration
+        if total_steps:
+            self.total_steps = int(total_steps)
+        else:
+            self.total_steps = max(int(round(duration / CONTROL_DT_S)), 1)
+        self.step = {}
+
+    @property
+    def playback_s(self) -> float:
+        return self.total_steps * CONTROL_DT_S
+
+    def reset(self, env_index: int) -> None:
+        self.step[env_index] = 0
+
+    def _row(self, k: int) -> np.ndarray:
+        idx = min(int(k * self.n / self.total_steps), self.n - 1)
+        row = self.traj[idx].astype(np.float32).copy()
+        row[0:3] = np.clip(row[0:3], -ARM_LIMIT, ARM_LIMIT)
+        row[7:10] = np.clip(row[7:10], -ARM_LIMIT, ARM_LIMIT)
+        row[16:19] = np.clip(row[16:19], -BASE_LIMIT, BASE_LIMIT)
+        for a, b in ((3, 7), (10, 14)):
+            q = row[a:b].astype(np.float64)
+            nq = float(np.linalg.norm(q))
+            row[a:b] = (q / nq if nq > 1e-6 else np.array([0, 0, 0, 1.0])).astype(np.float32)
+        return row
+
+    def act(self, observations):
+        rows = []
+        for i in range(len(observations)):
+            k = self.step.get(i, 0)
+            rows.append(self._row(k))
+            self.step[i] = k + 1
+        return np.stack(rows, axis=0)
+
+
+def main() -> int:
+    npz_path = os.environ.get("ECM27_MEAN_TRAJ", "/app/mean_traj.npz")
+    raw_steps = os.environ.get("ECM27_TOTAL_STEPS", "").strip()
+    total_steps = int(raw_steps) if raw_steps else None
+    endpoint = os.environ["ECM27_EVAL_ENDPOINT"]
+    timeout = 300 * 60
+    policy_probe = MeanTrajectoryPolicy(npz_path, total_steps)
+    print(f"[mean-policy] endpoint={endpoint} traj={npz_path} frames={policy_probe.n}"
+          f" duration_s={policy_probe.duration_s:.2f} total_steps={policy_probe.total_steps}"
+          f" playback_s={policy_probe.playback_s:.2f} (control_dt={CONTROL_DT_S})", flush=True)
+
+    channel = grpc.insecure_channel(
+        endpoint, options=[("grpc.max_receive_message_length", 64 * 1024 * 1024)])
+    grpc.channel_ready_future(channel).result(timeout=timeout)
+    client = PolicyClient(channel)
+    policy = policy_probe
+
+    transition = client.get_observation(pb.Empty(), timeout=timeout)
+    n_ep = len(transition.terminated)
+    print(f"[mean-policy] n_envs={n_ep}", flush=True)
+    for i in range(n_ep):
+        policy.reset(i)
+
+    step = 0
+    while True:
+        for i, (term, trunc) in enumerate(zip(transition.terminated, transition.truncated)):
+            if term or trunc:
+                policy.reset(i)
+        actions = policy.act([decode(o) for o in transition.observations])
+        request = pb.ActionBatch(actions=[pb.Action(values=row) for row in actions])
+        try:
+            transition = client.step(request, timeout=timeout)
+        except grpc.RpcError as error:
+            if error.code() != grpc.StatusCode.FAILED_PRECONDITION:
+                print(f"[mean-policy] rpc end: {error.code()} {error.details()}", flush=True)
+                break
+            transition = client.get_observation(pb.Empty(), timeout=timeout)
+        step += 1
+        alive = sum(1 for t, r in zip(transition.terminated, transition.truncated) if not (t or r))
+        if alive == 0:
+            print(f"[mean-policy] all episodes finished at step={step}", flush=True)
+            break
+        if step % 500 == 0:
+            print(f"[mean-policy] step={step} alive={alive}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

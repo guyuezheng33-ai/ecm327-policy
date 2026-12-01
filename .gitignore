@@ -1,0 +1,6 @@
+﻿__pycache__/
+*.pyc
+.venv/
+*.tar.gz
+push.ps1
+.DS_Store

@@ -1,0 +1,50 @@
+﻿name: build-policy-image
+
+# 本机无 Docker / 无 amd64 能力，镜像在 GitHub 的 amd64 runner 上构建并推到 GHCR。
+# 本仓库根目录即为构建上下文（Dockerfile 与 policy/、robofinals/ 同级）。
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/ecm327-policy:latest
+            ghcr.io/${{ github.repository_owner }}/ecm327-policy:${{ github.run_number }}
+
+      - name: Export image tar (fallback if GHCR cannot be pulled by the organizers)
+        run: |
+          docker buildx build --platform linux/amd64 --load -t ecm327-policy:local .
+          docker save ecm327-policy:local | gzip > ecm327-policy-amd64.tar.gz
+          ls -lh ecm327-policy-amd64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ecm327-policy-image
+          path: ecm327-policy-amd64.tar.gz
+          retention-days: 14
