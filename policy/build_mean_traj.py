@@ -10,10 +10,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from pathlib import Path
 
 import numpy as np
+
+LOGGER = logging.getLogger(__name__)
 
 ROOT = Path(sys.argv[1] if len(sys.argv) > 1 else r"F:\sea_data\ecm2027\Roco_ChamberTask_LeRobot_v30")
 OUT = Path(sys.argv[2] if len(sys.argv) > 2 else Path(__file__).parent / "mean_traj.npz")
@@ -61,7 +64,8 @@ def n_rows(inst: Path) -> int:
     for p in pqf:
         try:
             total += int(pq.ParquetFile(p).metadata.num_rows)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.debug('skip %s: %s', p, exc)
             continue
     return total
 
@@ -115,7 +119,7 @@ def main() -> int:
     np.savez_compressed(OUT, traj=traj.astype(np.float32),
                         n_episodes=np.array([used]), n_steps=np.array([N]),
                         duration_s=np.array([duration_s], dtype=np.float64))
-    steps_at_50hz = int(round(duration_s / 0.02))
+    steps_at_50hz = round(duration_s / 0.02)
     print("saved", OUT, traj.shape, "used", used, "| base", base_note)
     print(f"duration median {duration_s:.2f} s -> {steps_at_50hz} 控制步 @0.02 s"
           f"（旧口径 10500 步 = 210.0 s，慢 {210.0 / max(duration_s, 1e-6) - 1:.0%}）")

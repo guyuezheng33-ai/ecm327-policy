@@ -21,11 +21,13 @@ import sys
 import grpc
 import numpy as np
 
+from policy.tracking import ENABLED_GAINS, correct_row
 from robofinals.distributed import policy_v1_pb2 as pb
 from robofinals.distributed.grpc_policy import PolicyClient
 
 CONTROL_DT_S = 0.02   # 官方控制步（仿真时间）
 DATA_FPS = 30.0       # ECM 2027 训练数据帧率
+TRACK_ENV = "ECM27_TRACK"   # "1" 才启用位姿纠偏；默认关闭（理由见 policy/tracking.py）
 
 FIELD_SHAPES = {
     "first_person_camera_rgb": (np.uint8, (480, 640, 3)),
@@ -48,7 +50,7 @@ def decode(observation):
 
 
 class MeanTrajectoryPolicy:
-    def __init__(self, npz_path: str, total_steps: int | None = None):
+    def __init__(self, npz_path: str, total_steps: int | None = None, track: bool = False):
         data = np.load(npz_path)
         self.traj = np.asarray(data["traj"], dtype=np.float32)
         self.n = len(self.traj)
@@ -59,8 +61,10 @@ class MeanTrajectoryPolicy:
         if total_steps:
             self.total_steps = int(total_steps)
         else:
-            self.total_steps = max(int(round(duration / CONTROL_DT_S)), 1)
+            self.total_steps = max(round(duration / CONTROL_DT_S), 1)
         self.step = {}
+        self.track = bool(track)
+        self.track_info: dict = {}
 
     @property
     def playback_s(self) -> float:
@@ -85,7 +89,10 @@ class MeanTrajectoryPolicy:
         rows = []
         for i in range(len(observations)):
             k = self.step.get(i, 0)
-            rows.append(self._row(k))
+            row = self._row(k)
+            if self.track:
+                row, self.track_info = correct_row(row, observations[i], **ENABLED_GAINS)
+            rows.append(row)
             self.step[i] = k + 1
         return np.stack(rows, axis=0)
 
@@ -96,10 +103,12 @@ def main() -> int:
     total_steps = int(raw_steps) if raw_steps else None
     endpoint = os.environ["ECM27_EVAL_ENDPOINT"]
     timeout = 300 * 60
-    policy_probe = MeanTrajectoryPolicy(npz_path, total_steps)
+    track = os.environ.get(TRACK_ENV, "0").strip() == "1"
+    policy_probe = MeanTrajectoryPolicy(npz_path, total_steps, track=track)
     print(f"[mean-policy] endpoint={endpoint} traj={npz_path} frames={policy_probe.n}"
           f" duration_s={policy_probe.duration_s:.2f} total_steps={policy_probe.total_steps}"
-          f" playback_s={policy_probe.playback_s:.2f} (control_dt={CONTROL_DT_S})", flush=True)
+          f" playback_s={policy_probe.playback_s:.2f} (control_dt={CONTROL_DT_S})"
+          f" track={track}", flush=True)
 
     channel = grpc.insecure_channel(
         endpoint, options=[("grpc.max_receive_message_length", 64 * 1024 * 1024)])

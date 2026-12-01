@@ -70,6 +70,43 @@ The image is also built and published to GHCR by `.github/workflows/build-policy
 python policy/smoke_local.py --envs 9 --steps 40    # fake gRPC server, asserts dims/bounds/NaN
 ```
 
+## Pose correction ships **disabled** — and here is the measurement that decided it
+
+The obvious upgrade over blind replay is a proportional tracker:
+`command = reference + gain · (reference − measured)`, using the `eef_pos` / `eef_quat`
+fields that the evaluator already sends. It is implemented (`policy/tracking.py`,
+16 tests) and wired behind `ECM27_TRACK=1`, but the default gain is **0**.
+
+Reason: the premise — that observations and the 19-dim action live in the same frame —
+does not hold in this dataset. Measured on 24 source HDF5 episodes
+(`ChamberServiceTask_*/galbot_success.hdf5`):
+
+| quantity | measured | required |
+| --- | --- | --- |
+| `eef_pos` vs `raw_action/{l,r}pose_abs` translation, median over episodes | **1.556 m** (1.228–1.724) | < 0.01 m |
+| `eef_quat` → rotation matrix vs same-frame pose block, best of {wxyz, xyzw} × {R, Rᵀ} | **1.27** | < 0.02 |
+| episodes judged same-frame | **0 / 24** | 24 / 24 |
+
+With a metre-level systematic bias, `(reference − measured)` points in the wrong
+direction; a bounded correction is still a *wrong* correction and scores worse than
+replay. So the honest submission is replay, and the rejected upgrade is documented in
+code, tests (`test_default_gains_are_off`) and the gate's evidence bundle, rather than
+left as a "we could have done better" footnote.
+
+## Tests & CI
+
+```bash
+python -m ruff check policy tests
+python -m pytest tests -q        # 25 tests: tracking math, tempo mapping, bounds, defaults
+```
+
+`.github/workflows/tests.yml` runs lint + tests + an import of the submission entrypoint
+on every push, so "tests pass" is a public, checkable fact instead of a claim.
+The image build (`build-policy-image.yml`) additionally asserts at build time that the
+shipped gains are zero, so a future edit cannot silently enable an unvalidated loop.
+
+## Layout
+
 ## Layout
 
 ```

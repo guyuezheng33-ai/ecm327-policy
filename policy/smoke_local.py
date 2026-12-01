@@ -11,11 +11,11 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import socket
 import subprocess
 import sys
-import threading
 from concurrent import futures
 from pathlib import Path
 
@@ -25,7 +25,7 @@ import numpy as np
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent))
 
-from robofinals.distributed import policy_v1_pb2 as pb  # noqa: E402
+from robofinals.distributed import policy_v1_pb2 as pb
 
 FP = 480 * 640 * 3
 HD = 224 * 224 * 3
@@ -48,7 +48,7 @@ def _obs() -> pb.Observation:
 def make_handler(n_envs: int, n_steps: int, log: dict):
     state = {"step": 0}
 
-    def get_observation(request, context):  # noqa: ARG001
+    def get_observation(request, context):
         return pb.Transition(observations=[_obs() for _ in range(n_envs)],
                              terminated=[False] * n_envs,
                              truncated=[False] * n_envs)
@@ -60,7 +60,7 @@ def make_handler(n_envs: int, n_steps: int, log: dict):
         log["dims"] = sorted({len(r) for r in rows})
         log["max_abs_arm"] = max((max(abs(v) for v in r[0:3] + r[7:10]) for r in rows), default=0.0)
         log["max_abs_base"] = max((max(abs(v) for v in r[16:19]) for r in rows), default=0.0)
-        log["nan"] = sum(1 for r in rows for v in r if v != v)
+        log["nan"] = sum(1 for r in rows for v in r if not math.isfinite(v))
         log["steps"] = state["step"]
         done = state["step"] >= n_steps
         transition = pb.Transition(observations=[_obs() for _ in range(n_envs)],
@@ -113,7 +113,7 @@ def main() -> int:
 
     with np.load(HERE / "mean_traj.npz") as npz:
         dur = float(npz["duration_s"][0]) if "duration_s" in npz else float(len(npz["traj"])) / 30.0
-    expect_steps = int(round(dur / 0.02))
+    expect_steps = round(dur / 0.02)
 
     proc = subprocess.Popen([sys.executable, "-u", args.entry], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

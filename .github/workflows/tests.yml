@@ -1,0 +1,37 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install runtime deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --no-cache-dir \
+            grpcio==1.85.3 protobuf==7.36.2 numpy==2.3.1 \
+            pytest ruff
+
+      - name: Lint
+        run: python -m ruff check policy tests
+
+      - name: Test
+        run: python -m pytest tests -q
+
+      - name: Import the submission entrypoint exactly as the image does
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -c "import policy.mean_policy as m; print(m.MeanTrajectoryPolicy)"
+          python -c "import policy.tracking as t; assert (t.GAIN_POS, t.GAIN_ROT) == (0.0, 0.0), 'pose correction must ship disabled'"

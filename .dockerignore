@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+tests/
+ref/
+.ruff_cache/
+.git/
+SUBMISSION_PACK.md
