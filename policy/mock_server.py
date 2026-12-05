@@ -29,7 +29,7 @@ import numpy as np
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent))
 
-from robofinals.distributed import policy_v1_pb2 as pb  # noqa: E402
+from robofinals.distributed import policy_v1_pb2 as pb
 
 FP = 480 * 640 * 3
 HD = 224 * 224 * 3
