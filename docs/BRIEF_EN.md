@@ -109,9 +109,9 @@ ships at **0**, stays behind a flag, is pinned by a unit test and asserted at im
 ## Reproduce
 
 ```bash
-python -m ruff check policy tests && python -m pytest tests -q      # 25 tests
+python -m ruff check policy tests && python -m pytest tests -q      # 28 tests
 python policy/smoke_local.py --envs 9 --steps 40                    # fake evaluator, no CUDA
-python policy/build_mean_traj.py --pick medoid                      # rebuild the shipped trajectory
+python policy/pick_demo.py                                          # rebuild the shipped trajectory
 ```
 
 Gate side (contest bundle): `scripts/regen_all.ps1` re-derives every published number in 131–233 s

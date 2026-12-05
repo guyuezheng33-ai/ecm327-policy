@@ -107,7 +107,7 @@ left as a "we could have done better" footnote.
 
 ```bash
 python -m ruff check policy tests
-python -m pytest tests -q        # 25 tests: tracking math, tempo mapping, bounds, defaults
+python -m pytest tests -q        # 28 tests: tracking math, tempo mapping, bounds, defaults, medoid picking
 ```
 
 `.github/workflows/tests.yml` runs lint + tests + an import of the submission entrypoint
