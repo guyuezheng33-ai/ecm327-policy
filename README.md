@@ -7,8 +7,8 @@ scoring report** on our first of five allowed submissions. It is not a learned m
 
 ```
 ghcr.io/guyuezheng33-ai/ecm327-policy:latest
-linux/amd64 · 9 layers · 72.3 MB compressed
-digest sha256:40736ca89f303193df646a5be39880a51ff784f32d36782263843e6685d3f647
+linux/amd64 · 9 layers
+digest sha256:<recorded after the v0.19.0 build>
 ```
 
 Pulls anonymously (verified with an unauthenticated registry token, no `docker login`):
@@ -22,17 +22,26 @@ Actions run as `ecm327-policy-image` (`docker save` tarball, 14-day retention).
 
 ## What this policy does
 
-1. Loads `policy/mean_traj.npz` — a 900×19 action trajectory obtained by resampling
-   373 real human demonstrations of `ChamberServiceTask` to a common length and
-   averaging them (quaternions re-normalized, 20-dim legacy base command converted
-   to the official 19-dim formula, then clipped).
+1. Loads `policy/mean_traj.npz` — a 900×19 action trajectory taken from **one real human
+   demonstration**, not an average: the demonstration closest (L2, after resampling all 373 to
+   a common length) to the mean of the pool. Quaternions re-normalized, 20-dim legacy base
+   command converted with the official 19-dim formula, values clipped.
 2. Serves the official gRPC contract `ecm27.policy.v1.Policy`
    (`GetObservation` / `Step`) using `robofinals/distributed/grpc_policy.py`.
-3. Per environment, replays the mean trajectory from index 0 and holds the final frame.
-   The replay tempo is **derived, not hardcoded**: the npz stores `duration_s`
-   (median demonstration length, 156.67 s), so the policy steps at
-   `duration / 0.02 = 7833` steps and then holds. A hardcoded step count would
-   replay the task 34 % slower than it was demonstrated.
+3. Per environment, replays that trajectory from index 0 and holds the final frame.
+   The replay tempo is **derived, not hardcoded**: the npz stores `duration_s` of the chosen
+   demonstration (123.83 s), so the policy steps at `duration / 0.02 = 6192` steps and then holds.
+
+**Why one demonstration instead of the mean.** The grippers are 0/1 commands and the 373
+demonstrations grasp at different moments, so averaging smears the hand into something that
+barely moves: mean-abs step 0.0030 over the 16 pose channels and **2** gripper transitions,
+versus **0.0145** and **8** (four open/close cycles, matching the six subtasks' grasp count) for
+the chosen demonstration. A trajectory that nobody actually performed cannot be expected to
+complete milestones; one that somebody did is at least a coherent attempt. This is a structural
+argument, not a score claim — no simulator was available on the authoring machine.
+
+Rebuild with `python policy/build_mean_traj.py --pick mean|medoid|blend` (default `medoid`);
+`--pool <rx_card.json>` restricts the candidate pool to the episodes a prescription card picked.
 
 Deliberately no learning, no vision input, no internet access at runtime.
 

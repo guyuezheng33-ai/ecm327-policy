@@ -6,6 +6,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main, master]
+    # 只改文档不该重推镜像：重推会换 digest，而 digest 是要写进提交件的。
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
 
 jobs:
   build:
