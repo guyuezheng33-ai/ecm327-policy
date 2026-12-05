@@ -94,7 +94,12 @@ def main() -> int:
     ap.add_argument("--envs", type=int, default=9)
     ap.add_argument("--steps", type=int, default=60)
     ap.add_argument("--entry", default=str(HERE / "mean_policy.py"))
+    ap.add_argument("--tempo", choices=("auto", "on", "off"), default="auto",
+                    help="auto: 只有 mean_policy 检查 total_steps/playback_s（回放节奏），"
+                         "act_policy 不检查（它没有时间轴）")
     args = ap.parse_args()
+    entry_name = Path(args.entry).stem
+    check_tempo = args.tempo == "on" or (args.tempo == "auto" and entry_name.startswith("mean"))
 
     port = free_port()
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=4),
@@ -131,7 +136,7 @@ def main() -> int:
     ok = (log.get("n_actions") == args.envs and log.get("dims") == [19]
           and log.get("max_abs_arm", 99) <= 10.0 and log.get("max_abs_base", 99) <= 10.0
           and log.get("nan") == 0)
-    tempo_ok = f"total_steps={expect_steps}" in out and "playback_s=" in out
+    tempo_ok = (not check_tempo) or (f"total_steps={expect_steps}" in out and "playback_s=" in out)
     if not tempo_ok:
         print(f"[smoke] tempo MISMATCH: expect total_steps={expect_steps} (duration {dur:.2f}s)")
     print("[smoke]", "PASS" if (ok and tempo_ok) else "FAIL")
