@@ -21,7 +21,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --no-cache-dir \
             grpcio==1.85.3 protobuf==7.36.2 numpy==2.3.1 \
-            pytest ruff
+            pytest ruff==0.17.6
 
       - name: Lint
         run: python -m ruff check policy tests
