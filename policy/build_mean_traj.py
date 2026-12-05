@@ -1,20 +1,10 @@
-"""把 373 条真实演示压成一条可回放的动作轨迹（零训练基线）。
+"""把 373 条真实演示压成一条"平均动作轨迹"（零训练基线）。
 
-三种取法，`--pick` 选：
+做法：每条 episode 的 action 按帧索引线性重采样到 N 步，逐维取均值；
+四元数逐条归一化后再平均并重新归一化；20 维 legacy 底盘（w1..w4）按官方公式换成 19 维 [vx,vy,wz]。
 
-- ``mean``：逐维均值。最弱基线，也是 v1 提交件用的那条；缺点写在下面。
-- ``medoid``（默认）：先算均值，再挑**离均值最近的那条真实演示**整条回放。
-- ``blend``：动作维度取 ``0.5*mean + 0.5*medoid``，夹爪通道直接取 medoid。
-
-为什么默认换掉均值：夹爪是 0/1 指令，373 条演示的抓取时刻各不相同，均值把
-"张开—抓住—放开"抹成一条几乎不动的手（实测每步幅值 0.0030，夹爪只翻转 2 次）；
-medoid 是"真的有人做成过"的一条完整动作（每步幅值 0.0145，夹爪翻转 8 次 = 4 次开合，
-与 6 个子任务的开合次数对得上）。这是结构判断，不是分数判断——本机没有仿真器。
-
-其余处理不变：20 维 legacy 底盘按官方公式折成 19 维、四元数逐帧归一化、底盘通道归零
-（373 条演示的轮速方向不一致，均值残留 net +4.1 m / -2.4 rad）。
-
-输出 ``mean_traj.npz``（文件名沿用，镜像里路径写死）：``traj`` (N,19) float32 + 元信息。
+输出 ``mean_traj.npz``：``traj`` (N,19) float32 + 元信息。
+这不是"训练"，不退化成"抄一条"：均值轨迹是行为克隆的最弱基线，用来验证提交链路是否通。
 """
 
 from __future__ import annotations
@@ -31,22 +21,6 @@ LOGGER = logging.getLogger(__name__)
 ROOT = Path(sys.argv[1] if len(sys.argv) > 1 else r"F:\sea_data\ecm2027\Roco_ChamberTask_LeRobot_v30")
 OUT = Path(sys.argv[2] if len(sys.argv) > 2 else Path(__file__).parent / "mean_traj.npz")
 N = int(sys.argv[3]) if len(sys.argv) > 3 else 900
-
-
-def _arg(flag: str, default: str) -> str:
-    return sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else default
-
-
-PICK = _arg("--pick", "medoid")
-POOL = _arg("--pool", "")
-
-
-def pool_names(path: str) -> set[str] | None:
-    """可选：只从处方卡 picked 的 episode 里挑（卡说烧哪些，策略就回放其中的一条）。"""
-    if not path:
-        return None
-    card = json.loads(Path(path).read_text(encoding="utf-8"))
-    return {str(p["episode"]).split("/")[-1] for p in card.get("picked") or []}
 
 
 def load_actions(inst: Path) -> np.ndarray | None:
@@ -91,7 +65,7 @@ def n_rows(inst: Path) -> int:
         try:
             total += int(pq.ParquetFile(p).metadata.num_rows)
         except Exception as exc:  # noqa: BLE001
-            LOGGER.debug("skip %s: %s", p, exc)
+            LOGGER.debug('skip %s: %s', p, exc)
             continue
     return total
 
@@ -104,80 +78,55 @@ def fps_of(inst: Path) -> float:
         return 30.0
 
 
-def resample(a19: np.ndarray) -> np.ndarray:
-    idx = np.linspace(0, len(a19) - 1, N)
-    lo = np.floor(idx).astype(int)
-    hi = np.minimum(lo + 1, len(a19) - 1)
-    frac = (idx - lo)[:, None]
-    return a19[lo] * (1 - frac) + a19[hi] * frac
-
-
 def main() -> int:
     insts = sorted([d for d in ROOT.rglob("file-000.parquet") if (d.parent.parent.name == "data")])
     dirs = sorted({p.parent.parent.parent for p in insts})
-    allow = pool_names(POOL)
-    if allow:
-        dirs = [d for d in dirs if d.name in allow] or dirs
-    print("instances", len(dirs), "| pick", PICK, "| pool", POOL or "all")
-    trajs: list[np.ndarray] = []
-    names: list[str] = []
-    durations: list[float] = []
+    print("instances", len(dirs))
+    acc = np.zeros((N, 19), dtype=np.float64)
+    used = 0
+    durations = []
     for d in dirs:
         rows = n_rows(d)
+        if rows >= 50:
+            durations.append(rows / fps_of(d))
         a = load_actions(d)
         if a is None or len(a) < 50:
             continue
         a19 = to_19(a)
         a19[:, 3:7] = norm_quat(a19[:, 3:7])
         a19[:, 10:14] = norm_quat(a19[:, 10:14])
-        trajs.append(resample(a19))
-        names.append(d.name)
-        durations.append(rows / fps_of(d))
-    used = len(trajs)
-    stack = np.stack(trajs) if trajs else np.zeros((1, N, 19))
-    mean = stack.mean(0)
-
-    d = np.linalg.norm(stack.reshape(len(stack), -1) - mean.reshape(1, -1), axis=1)
-    k = int(np.argmin(d))
-    source = names[k] if names else None
-    if PICK == "mean":
-        traj, duration_s = mean, float(np.median(durations)) if durations else N / 30.0
-    elif PICK == "blend":
-        traj = 0.5 * mean + 0.5 * stack[k]
-        traj[:, 14:16] = stack[k][:, 14:16]
-        duration_s = float(durations[k]) if durations else N / 30.0
-    elif PICK == "medoid":
-        traj, duration_s = stack[k], float(durations[k]) if durations else N / 30.0
-    else:
-        print(f"unknown --pick {PICK}; use mean|medoid|blend")
-        return 2
-
-    traj = traj.copy()
+        idx = np.linspace(0, len(a19) - 1, N)
+        lo = np.floor(idx).astype(int)
+        hi = np.minimum(lo + 1, len(a19) - 1)
+        frac = (idx - lo)[:, None]
+        acc += a19[lo] * (1 - frac) + a19[hi] * frac
+        used += 1
+    traj = acc / max(used, 1)
     traj[:, 3:7] = norm_quat(traj[:, 3:7])
     traj[:, 10:14] = norm_quat(traj[:, 10:14])
     traj[:, 0:3] = np.clip(traj[:, 0:3], -10, 10)
     traj[:, 7:10] = np.clip(traj[:, 7:10], -10, 10)
     # 底盘通道归零：官方 reset 锚点固定 (0.40,-0.85,0)、腔体与收纳箱位置固定，任务是原地操作。
-    # 单条演示的轮速也可能带残余位移；需要时加 --keep-base 只作对照。
+    # 373 条演示的轮速方向不一致，均值残留 net +4.1 m / -2.4 rad——回放出去就是走出工作区。
+    # 需要保留残余轮速时加 --keep-base（仅用于对照实验）。
     base_note = "zeroed"
     if "--keep-base" not in sys.argv:
         traj[:, 16:19] = 0.0
     else:
         base_note = "kept"
     traj[:, 16:19] = np.clip(traj[:, 16:19], -10, 10)
-
+    duration_s = float(np.median(durations)) if durations else float(N) / 30.0
     np.savez_compressed(OUT, traj=traj.astype(np.float32),
                         n_episodes=np.array([used]), n_steps=np.array([N]),
-                        duration_s=np.array([duration_s], dtype=np.float64),
-                        pick=np.array([PICK]),
-                        source=np.array([source or ""]))
+                        duration_s=np.array([duration_s], dtype=np.float64))
     steps_at_50hz = round(duration_s / 0.02)
-    print("saved", OUT, traj.shape, "used", used, "| base", base_note, "| pick", PICK)
-    print(f"source {source}  dist_to_mean {d[k]:.3f} (median {np.median(d):.3f})")
-    print(f"duration {duration_s:.2f} s -> {steps_at_50hz} 控制步 @0.02 s")
-    print(json.dumps({"mean_abs_step_16": float(np.abs(np.diff(traj[:, :16], axis=0)).mean()),
-                      "grip_binary_share": float((traj[:, 14:16] > 0.5).mean()),
-                      "grip_flips": int(np.abs(np.diff((traj[:, 14:16] > 0.5).astype(int), axis=0)).sum()),
+    print("saved", OUT, traj.shape, "used", used, "| base", base_note)
+    print(f"duration median {duration_s:.2f} s -> {steps_at_50hz} 控制步 @0.02 s"
+          f"（旧口径 10500 步 = 210.0 s，慢 {210.0 / max(duration_s, 1e-6) - 1:.0%}）")
+    print("duration range", round(min(durations), 2) if durations else None,
+          round(max(durations), 2) if durations else None)
+    print("range", np.round(traj.min(0), 3)[:6], np.round(traj.max(0), 3)[:6])
+    print(json.dumps({"mean_abs_step": float(np.abs(np.diff(traj, axis=0)).mean()),
                       "gripper_l_range": [float(traj[:, 14].min()), float(traj[:, 14].max())],
                       "gripper_r_range": [float(traj[:, 15].min()), float(traj[:, 15].max())]},
                      ensure_ascii=False))
