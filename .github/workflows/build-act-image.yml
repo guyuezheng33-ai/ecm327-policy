@@ -68,3 +68,23 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository_owner }}/ecm327-policy-act:latest
             ghcr.io/${{ github.repository_owner }}/ecm327-policy-act:${{ github.run_number }}
+
+      # 代码级冒烟证明不了"镜像能跑"。这里把刚推上去的镜像拉回来，连一个假评测服务端跑 30 步：
+      # 只有容器真的连上、真的发出 19 维合法动作，这一步才算过。
+      - name: Mirror the pushed image locally
+        run: docker pull ghcr.io/${{ github.repository_owner }}/ecm327-policy-act:${{ github.run_number }}
+
+      - name: Container smoke test against a mock evaluator
+        run: |
+          python -m pip install --quiet grpcio==1.85.3 protobuf==7.36.2 numpy==2.3.1
+          python policy/mock_server.py --envs 1 --steps 30 --port 50551 --report /tmp/mock.json &
+          SRV=$!
+          sleep 6
+          docker run --rm --network host \
+            -e ECM27_EVAL_ENDPOINT=127.0.0.1:50551 \
+            -e ECM27_ACT_REUSE=10 \
+            -e OMP_NUM_THREADS=2 \
+            ghcr.io/${{ github.repository_owner }}/ecm327-policy-act:${{ github.run_number }}
+          wait $SRV
+          cat /tmp/mock.json
+          python -c "import json; d=json.load(open('/tmp/mock.json')); assert d['ok'], d; print('container smoke ok:', d['steps'], 'steps, dims', d['dims'])"
