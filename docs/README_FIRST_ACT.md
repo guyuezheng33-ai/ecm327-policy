@@ -61,10 +61,11 @@ left pos / right pos / grippers — i.e. ACT is 2–8× closer to the recorded a
 **A. Registry reference**
 
 ```
-ghcr.io/guyuezheng33-ai/ecm327-policy-act@sha256:<filled after the first CI build>
+ghcr.io/guyuezheng33-ai/ecm327-policy-act@sha256:e0a2559c98053c6a35b871151e38897ec7cddabc96265f51fe25a88f90d5d567
 ```
 
-Pin the digest, not `:act`. The attempt-1 replay image
+Anonymous pull verified against the registry index (`linux/amd64`), built by CI from commit
+`456c3e7`. Pin the digest, not `:act`. The attempt-1 replay image
 (`ghcr.io/guyuezheng33-ai/ecm327-policy@sha256:5cd45f73…428daea`) is unchanged and still pullable
 if the organizers want to compare the two.
 
