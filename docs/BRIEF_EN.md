@@ -65,10 +65,11 @@ number a lab needs is the cost, not the direction.
 
 ## The ledger: commit first, measure later
 
-Append-only. The card was registered as `fda80891f3d6` while `delta` could still be `null`; three
-predecessor cards are `void` with written reasons (a rule change; a byte-level change from code
-restructuring — same numbers, same set, different bytes; then a byte-level change from renaming the
-project directory, which altered the absolute path recorded inside `policycheck.json`). Settlement requires a timestamp
+Append-only. The card was registered as `cca2ea035eef` while `delta` could still be `null`; four
+predecessor cards are `void` with written reasons (a selection-rule change; a byte-level change from
+code restructuring; a rename of the project directory; and finally stripping absolute paths out of
+the evidence so the same submission hashes the same on any machine). Numbers, picked set, budget and
+`delta_*` never changed in any of the four. Settlement requires a timestamp
 later than registration; re-settling is refused. Until a real evaluation exists, `calibration.json`
 reports `bias / coverage / hit_rate` as **`null`, not `0`** — a zero would be indistinguishable
 from a measured zero, which is the failure mode the ledger exists to prevent.
