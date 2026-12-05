@@ -40,7 +40,7 @@ the chosen demonstration. A trajectory that nobody actually performed cannot be 
 complete milestones; one that somebody did is at least a coherent attempt. This is a structural
 argument, not a score claim — no simulator was available on the authoring machine.
 
-Rebuild with `python policy/build_mean_traj.py --pick mean|medoid|blend` (default `medoid`);
+Rebuild with `python policy/pick_demo.py` (medoid is the default);
 `--pool <rx_card.json>` restricts the candidate pool to the episodes a prescription card picked.
 
 Deliberately no learning, no vision input, no internet access at runtime.
@@ -53,8 +53,9 @@ starting offsets). Averaging them leaves a residual base velocity that integrate
 leave the workspace and score nothing. The task is in-place manipulation (chamber
 half-width 0.344 m, box centre 0.70 m, fixed reset anchor), so `mean_traj.npz` keeps
 the base channels at zero. `policy/build_mean_traj.py --keep-base` reproduces the
-unfixed trajectory for comparison; the gate checks the net displacement against a
-0.5 m budget.
+unfixed *mean* trajectory for comparison (the shipped one is a single demonstration;
+its base channels are zeroed the same way, since a real operator also steers); the
+gate checks the net displacement against a 0.5 m budget.
 
 ## Interface respected
 
@@ -118,7 +119,8 @@ shipped gains are zero, so a future edit cannot silently enable an unvalidated l
 
 ```
 Dockerfile                       # python:3.12-slim, offline, ENTRYPOINT python mean_policy.py
-policy/build_mean_traj.py        # rebuild mean_traj.npz from a local dataset root
+policy/pick_demo.py              # rebuild mean_traj.npz (medoid of the demonstrations)
+policy/pick_demo.py --pool <rx_card.json>   # restrict candidates to picked episodes
 policy/mean_traj.npz             # 900 × 19 float32
 policy/mean_policy.py            # gRPC entrypoint
 policy/smoke_local.py            # local fake-evaluator smoke test

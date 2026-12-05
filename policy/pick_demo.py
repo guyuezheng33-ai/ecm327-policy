@@ -72,9 +72,20 @@ def _arg(flag: str, default: str) -> str:
     return sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else default
 
 
-def main() -> int:
+def _load(path: Path) -> tuple[np.ndarray, int] | None:
+    """读一条演示的 action 与行数；坏文件返回 None，由调用方跳过（不中断整批）。"""
     import pyarrow.parquet as pq
 
+    try:
+        a = np.asarray(pq.read_table(path, columns=["action"]).column("action").to_pylist(),
+                       dtype=np.float64)
+        rows = int(pq.ParquetFile(path).metadata.num_rows)
+    except (OSError, ValueError, KeyError, pq.ArrowInvalid):
+        return None
+    return a, rows
+
+
+def main() -> int:
     allow = pool_names(_arg("--pool", ""))
     insts = sorted({p.parent.parent.parent for p in ROOT.rglob("file-000.parquet")
                     if p.parent.parent.name == "data"})
@@ -85,12 +96,10 @@ def main() -> int:
         pqf = sorted((d / "data").glob("chunk-*/*.parquet"))
         if not pqf:
             continue
-        try:
-            a = np.asarray(pq.read_table(pqf[0], columns=["action"])
-                           .column("action").to_pylist(), dtype=np.float64)
-            rows = int(pq.ParquetFile(pqf[0]).metadata.num_rows)
-        except Exception:  # noqa: BLE001
+        loaded = _load(pqf[0])
+        if loaded is None:
             continue
+        a, rows = loaded
         if len(a) < 50:
             continue
         fps = 30.0
