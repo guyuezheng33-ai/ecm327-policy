@@ -25,7 +25,6 @@ import sys
 
 import grpc
 import numpy as np
-
 from policy.tracking import ENABLED_GAINS, correct_row
 from robofinals.distributed import policy_v1_pb2 as pb
 from robofinals.distributed.grpc_policy import PolicyClient

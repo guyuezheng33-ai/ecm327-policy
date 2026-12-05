@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
 from policy.mean_policy import ARM_LIMIT, CONTROL_DT_S, MeanTrajectoryPolicy
 from policy.tracking import MAX_CORR_POS_M
 

@@ -26,9 +26,17 @@ jobs:
       - name: Fetch official ACT checkpoint-40000
         run: |
           python -m pip install --quiet "huggingface_hub>=0.30"
-          huggingface-cli download sgeaichallenge/ecm27_sim_track \
-            --include "checkpoint-40000/pretrained_model/*" \
-            --local-dir "$RUNNER_TEMP/ckpt_src"
+          # 不用 CLI（huggingface-cli 在新版已移除，hf 子命令各版本不一），直接用 Python API
+          python - "$RUNNER_TEMP/ckpt_src" <<'PY'
+          import sys
+          from huggingface_hub import snapshot_download
+          dst = snapshot_download(
+              "sgeaichallenge/ecm27_sim_track",
+              local_dir=sys.argv[1],
+              allow_patterns=["checkpoint-40000/pretrained_model/*"],
+          )
+          print("downloaded to", dst)
+          PY
           mkdir -p act_ckpt
           cp -r "$RUNNER_TEMP/ckpt_src/checkpoint-40000/pretrained_model/." act_ckpt/
           ls -la act_ckpt | head -20

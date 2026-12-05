@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
 from policy.tracking import (
     FALLBACK_DIST_M,
     GAIN_POS,

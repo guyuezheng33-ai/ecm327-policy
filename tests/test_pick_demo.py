@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 
 import numpy as np
-
 from policy.pick_demo import medoid, pool_names, resample
 
 
