@@ -61,7 +61,7 @@ left pos / right pos / grippers — i.e. ACT is 2–8× closer to the recorded a
 **A. Registry reference**
 
 ```
-ghcr.io/guyuezheng33-ai/ecm327-policy-act@sha256:e0a2559c98053c6a35b871151e38897ec7cddabc96265f51fe25a88f90d5d567
+ghcr.io/guyuezheng33-ai/ecm327-policy-act@sha256:0101487e270d423b9a7fdd27d3c2a5621606c546c22ea0fc76393bc606844194
 ```
 
 Anonymous pull verified against the registry index (`linux/amd64`), built by CI from commit
@@ -121,3 +121,4 @@ dimensions actually moving, expected gain `null` (`unverified: no_ab_result`), s
 `docs/result_v2.md` are the negative result and its fix: v1 "cheapest frames first" was **+8.9 %**
 worse than full data and was replaced; v2 costs **4.5 %** against full data but beats a random
 subset by 5.0–13.0 % in every fold. Verdict recorded as **partial**, not as success.
+
