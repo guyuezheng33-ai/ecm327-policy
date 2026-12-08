@@ -100,7 +100,8 @@ ghcr.io/guyuezheng33-ai/ecm327-policy-act@sha256:fad3ca924c6294c1311d39c542bd193
 ```
 
 Anonymous pull verified against the registry index (`linux/amd64` → `sha256:72e34dbd…6951744`),
-built by CI from commit `9198961` (workflow run 48089275867, green, container smoke included). The
+built by CI from commit `9198961` (workflow run 48089275867, green, container smoke included; the
+commit after it, `9a71b46`, touches documentation only). The
 `app/policy/act_policy.py` inside that image was read back out of the registry layer and does contain
 the compensation code. Pin the digest, not `:act` (or the per-run tag `:4`). The previous ACT image
 `sha256:0101487e…606844194` (`:3`) stays pullable, as does the attempt-1 replay image
