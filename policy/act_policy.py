@@ -13,9 +13,15 @@
 3. **20 → 19 维。** 检查点输出 20 维 legacy（末 4 维是四个轮速），按官方 README 的换算：
    vx=(w1+w2+w3+w4)/4、vy=(−w1+w2−w3+w4)/4、wz=(−w1+w2+w3−w4)/4。
 4. **夹爪直通。** 数据集里夹爪是 ±1、负=闭合，与官方 19 维约定一致，不需要改符号。
+5. **底座偏移补偿（默认开，`ECM27_BASE_FIX=0` 可关）。** 动作是「根坐标系绝对末端位姿」，
+   底座被重采样后同一组动作落到世界系会整体偏移，而根坐标系里补不回来。首帧观测的
+   `eef_pos` 是世界轴坐标，用两臂位置对锚点模板做 2D 刚体配准即可精确反解 (dx,dy,dθ)，
+   再把动作逆变换回当前底座。实测反解残差 0.000 mm、注入 ±10 cm/±10° 偏移还原误差
+   ≤0.0012 mm；若底座没被偏移，补偿量恰为 0，是严格 no-op。门控见文件头常量。
 
 已知边界：检查点是在**底座完全不动**的演示上训的（227 条底座位姿 std 全 0），而评测每局
-±0.10 m / ±10° 随机。这条路能不能扛住分布外抖动，只有官方评测能回答；本文件不做任何分数承诺。
+±0.10 m / ±10° 随机。第 5 点只把「几何对齐」这件事补上了，策略对偏移后画面的鲁棒性本身
+没有被验证——这一层只有官方评测能回答；本文件不做任何分数承诺。
 """
 
 from __future__ import annotations
@@ -39,6 +45,32 @@ BASE_LIMIT = 10.0
 DEFAULT_CKPT = "/app/act_ckpt"
 DEFAULT_REUSE = 10
 
+# --- 底座偏移补偿（`ECM27_BASE_FIX`，默认开） ---------------------------------
+# 官方每局把底座在锚点上随机重采样（chamber_service_task.py @ 2026-11-27）：
+#   ROBOT_RESET_ANCHOR_POS=(0.40,-0.85,0.0)、ANCHOR_ORI yaw=pi/2
+#   ROBOT_RESET_POS_DEV_X/Y=0.10、ROBOT_RESET_YAW_DEV=0.17453292519943295
+# 而 227 条演示的底座位姿标准差全为 0（全部采在锚点上）。
+# 动作是「根坐标系下的绝对末端位姿」，底座一平移/一转，同一组动作落到世界系就整体偏
+# 同样的量 —— 这是策略自己看不到的系统性误差，画面里看得见但根坐标系里补不回来。
+# 补偿办法：首帧观测的 eef_pos 是世界轴坐标，等于 R_base·p_root + t_base。
+# 用两臂首帧位置对锚点模板做 2D 刚体配准，就能精确反解出 (dx,dy,dtheta)。
+# 实测（F:\sea_data\ecm27_eval\base_offset_probe.py）：
+#   - 用 lpose_abs/rpose_abs(根系) 对 eef_pos(世界) 反解演示底座 -> yaw=+90.000°、
+#     xy=(0.4000,-0.8500)、残差 0.000 mm，证明世界系语义成立；
+#   - 227 条首帧两臂位置离散度 0.00 mm，即反解噪声地板为 0；
+#   - 注入已知 ±0.10 m / ±10° 偏移，还原误差中位 0.0012 mm、最大 0.0012 mm。
+# 门控（不满足就完全不动，退化成原始 ACT）：配准残差 ≤2 cm、|d|≤0.15 m、
+# |dtheta|≤0.20 rad、死区 2 mm / 0.1°。底座没偏时补偿量恰为 0，是严格的 no-op。
+BASE_ANCHOR_XY = np.array([0.40, -0.85], dtype=np.float64)
+BASE_ANCHOR_YAW = np.pi / 2.0
+BASE_FIX_RESID_MAX = 0.02
+BASE_FIX_XY_MAX = 0.15
+BASE_FIX_YAW_MAX = 0.20
+BASE_FIX_DEADBAND_M = 0.002
+BASE_FIX_DEADBAND_RAD = 0.002
+# 锚点下首帧两臂末端世界坐标（227 条演示的中位数，离散度 0.00 mm）
+TEMPLATE_EEF_XY = np.array([[0.1010, -0.5007], [0.6990, -0.5007]], dtype=np.float64)
+
 FIELD_SHAPES = {
     "first_person_camera_rgb": (np.uint8, (480, 640, 3)),
     "left_hand_camera_rgb": (np.uint8, (224, 224, 3)),
@@ -53,8 +85,12 @@ FIELD_SHAPES = {
 
 
 def decode(observation) -> dict:
-    return {name: np.frombuffer(getattr(observation, name), dtype=dtype).reshape(shape).copy()
-            for name, (dtype, shape) in FIELD_SHAPES.items()}
+    return {
+        name: np.frombuffer(getattr(observation, name), dtype=dtype)
+        .reshape(shape)
+        .copy()
+        for name, (dtype, shape) in FIELD_SHAPES.items()
+    }
 
 
 def wheels_to_base(a20: np.ndarray) -> np.ndarray:
@@ -82,10 +118,90 @@ def sanitize(row: np.ndarray) -> np.ndarray:
     return row
 
 
+def _rot2(theta: float) -> np.ndarray:
+    c, s = np.cos(theta), np.sin(theta)
+    return np.array([[c, -s], [s, c]], dtype=np.float64)
+
+
+def _kabsch2(src: np.ndarray, dst: np.ndarray) -> tuple[float, np.ndarray, float]:
+    """2D 刚体配准 dst ≈ R(theta)·src + t。返回 (theta, t, 最大残差 m)。"""
+    a = src - src.mean(axis=0)
+    b = dst - dst.mean(axis=0)
+    h = a.T @ b
+    theta = float(np.arctan2(h[0, 1] - h[1, 0], h[0, 0] + h[1, 1]))
+    t = dst.mean(axis=0) - _rot2(theta) @ src.mean(axis=0)
+    resid = float(np.abs(src @ _rot2(theta).T + t - dst).max())
+    return theta, t, resid
+
+
+def _quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """四元数乘法，约定 [x,y,z,w]。"""
+    ax, ay, az, aw = float(a[0]), float(a[1]), float(a[2]), float(a[3])
+    bx, by, bz, bw = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+    return np.array(
+        [
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+            aw * bw - ax * bx - ay * by - az * bz,
+        ],
+        dtype=np.float64,
+    )
+
+
+def _quat_z(angle: float) -> np.ndarray:
+    return np.array(
+        [0.0, 0.0, np.sin(angle / 2.0), np.cos(angle / 2.0)], dtype=np.float64
+    )
+
+
+def estimate_base_offset(eef_xy: np.ndarray) -> tuple[np.ndarray | None, float, float]:
+    """从首帧两臂末端世界坐标反解底座偏移。
+
+    返回 (d_xy, d_theta, resid)。门控不通过时 d_xy 为 None —— 调用方据此退化成原始行为。
+    """
+    xy = np.asarray(eef_xy, dtype=np.float64)[:, :2]
+    if xy.shape != (2, 2) or not np.all(np.isfinite(xy)):
+        return None, 0.0, float("inf")
+    theta, t, resid = _kabsch2(TEMPLATE_EEF_XY, xy)
+    # 配准给出的是世界系整体平移 t = t0 + d − Rz(dθ)·t0；底座位移要再减掉绕锚点旋转的项
+    d = t - BASE_ANCHOR_XY + _rot2(theta) @ BASE_ANCHOR_XY
+    if resid > BASE_FIX_RESID_MAX:
+        return None, 0.0, resid  # 首帧位形与锚点模板对不上：可能有别的变动
+    if float(np.linalg.norm(d)) > BASE_FIX_XY_MAX or abs(theta) > BASE_FIX_YAW_MAX:
+        return None, 0.0, resid  # 超出官方抖动范围：宁可不补
+    if (
+        float(np.linalg.norm(d)) < BASE_FIX_DEADBAND_M
+        and abs(theta) < BASE_FIX_DEADBAND_RAD
+    ):
+        return np.zeros(2), 0.0, resid  # 底座没偏，补偿量为 0（严格 no-op）
+    return d, theta, resid
+
+
+def apply_base_fix(row: np.ndarray, d: np.ndarray, d_theta: float) -> np.ndarray:
+    """把「锚点下正确的根坐标系动作」换算成「当前底座下能落到同一世界位姿的动作」。
+
+    世界位姿 W = R0·Rz(dθ)·p + t0 + d，要求等于锚点下的 R0·p* + t0，解出
+        p = Rz(−dθ)·(p* − R0⁻¹·d)
+    姿态与底盘速度同为根系量，左乘 Rz(−dθ) 即可；夹爪不受影响。
+    """
+    out = np.asarray(row, dtype=np.float32).copy()
+    shift = _rot2(BASE_ANCHOR_YAW).T @ np.asarray(d, dtype=np.float64)
+    rot_neg = _rot2(-d_theta)
+    q_rot = _quat_z(-d_theta)
+    for a in (0, 7):
+        out[a : a + 2] = (rot_neg @ (out[a : a + 2] - shift)).astype(np.float32)
+        out[a + 3 : a + 7] = _quat_mul(q_rot, out[a + 3 : a + 7]).astype(np.float32)
+    out[16:18] = (rot_neg @ out[16:18].astype(np.float64)).astype(np.float32)
+    return out
+
+
 class ACTRuntime:
     """把检查点包装成「观测进、19 维动作出」，内部按环境维护动作分块。"""
 
-    def __init__(self, ckpt: str = DEFAULT_CKPT, reuse: int = DEFAULT_REUSE, threads: int = 0):
+    def __init__(
+        self, ckpt: str = DEFAULT_CKPT, reuse: int = DEFAULT_REUSE, threads: int = 0
+    ):
         from lerobot.policies.act.modeling_act import ACTPolicy
         from safetensors.torch import load_file as st_load
 
@@ -100,20 +216,37 @@ class ACTRuntime:
         self.reuse = max(1, int(reuse))
         self.action_dim = int(self.cfg.output_features["action"].shape[0])
 
-        stats_path = os.path.join(ckpt, "policy_preprocessor_step_3_normalizer_processor.safetensors")
+        stats_path = os.path.join(
+            ckpt, "policy_preprocessor_step_3_normalizer_processor.safetensors"
+        )
         stats = st_load(stats_path)
         self.st_mean = stats["observation.state.mean"].float()
         self.st_std = stats["observation.state.std"].float().clamp_min(1e-8)
         self.ac_mean = stats["action.mean"].float()
         self.ac_std = stats["action.std"].float().clamp_min(1e-8)
         self.img_keys = list(self.cfg.image_features)
-        self.img_stats = {k: (stats[f"{k}.mean"].float(), stats[f"{k}.std"].float().clamp_min(1e-8))
-                          for k in self.img_keys}
+        self.img_stats = {
+            k: (stats[f"{k}.mean"].float(), stats[f"{k}.std"].float().clamp_min(1e-8))
+            for k in self.img_keys
+        }
 
         self.chunk: dict[int, np.ndarray] = {}
         self.ptr: dict[int, int] = {}
         self.calls = 0
         self.forward_s: list[float] = []
+
+        # 底座偏移补偿：每个环境在 reset 后从首帧反解一次
+        self.base_fix = os.environ.get("ECM27_BASE_FIX", "1") not in (
+            "0",
+            "off",
+            "false",
+            "False",
+        )
+        self.base_delta: dict[int, tuple[np.ndarray, float] | None] = {}
+        self.base_tries: dict[int, int] = {}
+        self.base_resid: dict[int, float] = {}
+        self.base_applied = 0
+        self.base_skipped = 0
 
     # --- 观测 → 网络输入 -------------------------------------------------
     def _obs_tensor(self, obs: dict, key: str):
@@ -131,23 +264,60 @@ class ACTRuntime:
 
     def _forward(self, obs_list: list[dict]) -> list[np.ndarray]:
         keys = ["observation.state"] + list(self.img_keys)
-        batch = {k: torch.cat([self._obs_tensor(o, k) for o in obs_list], dim=0) for k in keys}
+        batch = {
+            k: torch.cat([self._obs_tensor(o, k) for o in obs_list], dim=0)
+            for k in keys
+        }
         t0 = time.perf_counter()
-        raw = self.policy.predict_action_chunk(batch)          # [B, chunk, 20]，归一化空间
+        raw = self.policy.predict_action_chunk(batch)  # [B, chunk, 20]，归一化空间
         self.forward_s.append(time.perf_counter() - t0)
         self.calls += 1
-        acts = raw.float() * self.ac_std + self.ac_mean          # 反归一化
+        acts = raw.float() * self.ac_std + self.ac_mean  # 反归一化
         return [acts[i].cpu().numpy().astype(np.float32) for i in range(acts.shape[0])]
 
     # --- 对外接口 --------------------------------------------------------
     def reset(self, env_index: int) -> None:
         self.chunk.pop(env_index, None)
         self.ptr.pop(env_index, None)
+        self.base_delta.pop(env_index, None)
+        self.base_tries.pop(env_index, None)
+        self.base_resid.pop(env_index, None)
+
+    def _ensure_base_delta(self, env_index: int, obs: dict) -> None:
+        """reset 后第一次拿到有效首帧时反解一次；门控不过就记为 None 并重试（最多 3 次）。
+
+        重试是必要的：episode 结束那一帧可能被重复使用（先 act 再收到 FAILED_PRECONDITION），
+        那一帧是旧 episode 的末态，配准残差会很大而被拒；下一次拿到真正的 reset 帧再解。
+        """
+        if not self.base_fix or env_index in self.base_delta:
+            return
+        eef = obs.get("eef_pos")
+        if eef is None:
+            self.base_delta[env_index] = (
+                None  # 观测里没有 eef_pos（离线自检/退化环境）：不补
+            )
+            self.base_skipped += 1
+            return
+        if self.base_tries.get(env_index, 0) >= 3:
+            self.base_delta[env_index] = None
+            self.base_skipped += 1
+            return
+        self.base_tries[env_index] = self.base_tries.get(env_index, 0) + 1
+        d, theta, resid = estimate_base_offset(eef)
+        self.base_resid[env_index] = resid
+        if d is None:
+            return
+        self.base_delta[env_index] = (d, theta)
+        if float(np.linalg.norm(d)) > 1e-9 or abs(theta) > 1e-9:
+            self.base_applied += 1
 
     def act(self, observations: list[dict]) -> np.ndarray:
-        pending = [i for i in range(len(observations))
-                   if i not in self.chunk
-                   or self.ptr.get(i, 0) >= min(self.reuse, len(self.chunk[i]))]
+        pending = [
+            i
+            for i in range(len(observations))
+            if i not in self.chunk
+            or self.ptr.get(i, 0) >= min(self.reuse, len(self.chunk[i]))
+        ]
         if pending:
             chunks = self._forward([observations[i] for i in pending])
             for i, ch in zip(pending, chunks):
@@ -156,18 +326,39 @@ class ACTRuntime:
 
         rows = []
         for i in range(len(observations)):
+            self._ensure_base_delta(i, observations[i])
             p = self.ptr.get(i, 0)
             row = self.chunk[i][min(p, len(self.chunk[i]) - 1)]
             self.ptr[i] = p + 1
-            rows.append(sanitize(wheels_to_base(row)))
+            row19 = wheels_to_base(row)
+            delta = self.base_delta.get(i)
+            if delta is not None:
+                row19 = apply_base_fix(row19, *delta)
+            rows.append(sanitize(row19))
         return np.stack(rows, axis=0)
 
     def timing(self) -> dict:
         if not self.forward_s:
             return {}
         a = np.array(self.forward_s)
-        return {"forwards": int(self.calls), "median_ms": round(float(np.median(a)) * 1000, 1),
-                "p90_ms": round(float(np.percentile(a, 90)) * 1000, 1)}
+        out = {
+            "forwards": int(self.calls),
+            "median_ms": round(float(np.median(a)) * 1000, 1),
+            "p90_ms": round(float(np.percentile(a, 90)) * 1000, 1),
+        }
+        if self.base_fix:
+            out["base_fix_applied"] = self.base_applied
+            out["base_fix_skipped"] = self.base_skipped
+            est = [v for v in self.base_delta.values() if v is not None]
+            if est:
+                out["base_fix_mm"] = round(
+                    float(np.median([float(np.linalg.norm(d)) for d, _ in est])) * 1000,
+                    1,
+                )
+                out["base_fix_deg"] = round(
+                    float(np.degrees(np.median([th for _, th in est]))), 2
+                )
+        return out
 
 
 def main() -> int:
@@ -178,12 +369,17 @@ def main() -> int:
     timeout = 300 * 60
 
     runtime = ACTRuntime(ckpt, reuse, threads)
-    print(f"[act-policy] endpoint={endpoint} ckpt={ckpt} reuse={reuse}"
-          f" chunk={runtime.cfg.chunk_size} action_dim={runtime.action_dim}"
-          f" cameras={[k.split('.')[-1] for k in runtime.img_keys]}", flush=True)
+    print(
+        f"[act-policy] endpoint={endpoint} ckpt={ckpt} reuse={reuse}"
+        f" chunk={runtime.cfg.chunk_size} action_dim={runtime.action_dim}"
+        f" base_fix={runtime.base_fix}"
+        f" cameras={[k.split('.')[-1] for k in runtime.img_keys]}",
+        flush=True,
+    )
 
     channel = grpc.insecure_channel(
-        endpoint, options=[("grpc.max_receive_message_length", 64 * 1024 * 1024)])
+        endpoint, options=[("grpc.max_receive_message_length", 64 * 1024 * 1024)]
+    )
     grpc.channel_ready_future(channel).result(timeout=timeout)
     client = PolicyClient(channel)
 
@@ -195,7 +391,9 @@ def main() -> int:
 
     step = 0
     while True:
-        for i, (term, trunc) in enumerate(zip(transition.terminated, transition.truncated)):
+        for i, (term, trunc) in enumerate(
+            zip(transition.terminated, transition.truncated)
+        ):
             if term or trunc:
                 runtime.reset(i)
         actions = runtime.act([decode(o) for o in transition.observations])
@@ -204,16 +402,26 @@ def main() -> int:
             transition = client.step(request, timeout=timeout)
         except grpc.RpcError as error:
             if error.code() != grpc.StatusCode.FAILED_PRECONDITION:
-                print(f"[act-policy] rpc end: {error.code()} {error.details()}", flush=True)
+                print(
+                    f"[act-policy] rpc end: {error.code()} {error.details()}",
+                    flush=True,
+                )
                 break
             transition = client.get_observation(pb.Empty(), timeout=timeout)
         step += 1
-        alive = sum(1 for t, r in zip(transition.terminated, transition.truncated) if not (t or r))
+        alive = sum(
+            1
+            for t, r in zip(transition.terminated, transition.truncated)
+            if not (t or r)
+        )
         if alive == 0:
             print(f"[act-policy] all episodes finished at step={step}", flush=True)
             break
         if step % 500 == 0:
-            print(f"[act-policy] step={step} alive={alive} timing={runtime.timing()}", flush=True)
+            print(
+                f"[act-policy] step={step} alive={alive} timing={runtime.timing()}",
+                flush=True,
+            )
     print(f"[act-policy] done steps={step} timing={runtime.timing()}", flush=True)
     return 0
 

@@ -12,7 +12,16 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("cv2")
 
-from policy.act_policy import ACTRuntime, sanitize, wheels_to_base
+from policy.act_policy import (
+    BASE_ANCHOR_XY,
+    BASE_ANCHOR_YAW,
+    TEMPLATE_EEF_XY,
+    ACTRuntime,
+    apply_base_fix,
+    estimate_base_offset,
+    sanitize,
+    wheels_to_base,
+)
 
 
 def test_wheels_to_base_forward():
@@ -27,13 +36,13 @@ def test_wheels_to_base_forward():
 
 def test_wheels_to_base_lateral_and_yaw():
     a20 = np.zeros(20, dtype=np.float32)
-    a20[16:20] = [1.0, -1.0, 1.0, -1.0]      # 左右反向 → 纯横移
+    a20[16:20] = [1.0, -1.0, 1.0, -1.0]  # 左右反向 → 纯横移
     out = wheels_to_base(a20)
     assert out[16] == pytest.approx(0.0)
     assert out[17] == pytest.approx(-1.0)
     assert out[18] == pytest.approx(0.0)
 
-    a20[16:20] = [-1.0, 1.0, 1.0, -1.0]      # 对角反向 → 纯自转
+    a20[16:20] = [-1.0, 1.0, 1.0, -1.0]  # 对角反向 → 纯自转
     out = wheels_to_base(a20)
     assert out[16] == pytest.approx(0.0)
     assert out[17] == pytest.approx(0.0)
@@ -43,9 +52,9 @@ def test_wheels_to_base_lateral_and_yaw():
 def test_sanitize_clips_and_normalizes_quaternion():
     row = np.zeros(19, dtype=np.float32)
     row[0:3] = [99.0, -99.0, 5.0]
-    row[3:7] = [0.0, 0.0, 0.0, 2.0]           # 未归一化
+    row[3:7] = [0.0, 0.0, 0.0, 2.0]  # 未归一化
     row[7:10] = [0.5, 0.5, 0.5]
-    row[10:14] = [0.0, 0.0, 0.0, 0.0]         # 零四元数
+    row[10:14] = [0.0, 0.0, 0.0, 0.0]  # 零四元数
     row[16:19] = [50.0, 0.0, -50.0]
     out = sanitize(row)
     assert out.shape == (19,)
@@ -62,7 +71,7 @@ def test_sanitize_kills_nan():
     assert np.all(np.isfinite(out))
 
 
-def _bare_runtime(reuse: int):
+def _bare_runtime(reuse: int, base_fix: bool = False):
     """不加载权重的运行时：只测分块复用与 20→19 的记账。"""
     rt = ACTRuntime.__new__(ACTRuntime)
     rt.reuse = reuse
@@ -71,6 +80,12 @@ def _bare_runtime(reuse: int):
     rt.calls = 0
     rt.forward_s = []
     rt.counter = [0]
+    rt.base_fix = base_fix
+    rt.base_delta = {}
+    rt.base_tries = {}
+    rt.base_resid = {}
+    rt.base_applied = 0
+    rt.base_skipped = 0
 
     def fake_forward(obs_list):
         rt.counter[0] += 1
@@ -81,7 +96,7 @@ def _bare_runtime(reuse: int):
             out.append(ch)
         return out
 
-    rt._forward = fake_forward            # type: ignore[assignment]
+    rt._forward = fake_forward  # type: ignore[assignment]
     return rt
 
 
@@ -90,7 +105,7 @@ def test_reuse_limits_forwards():
     for _ in range(10):
         row = rt.act([{"dummy": 1}])[0]
         assert row.shape == (19,)
-    assert rt.counter[0] == 4             # 每 3 步一次前向，第 10 步重新起块
+    assert rt.counter[0] == 4  # 每 3 步一次前向，第 10 步重新起块
 
 
 def test_reset_drops_chunk():
@@ -108,3 +123,149 @@ def test_batch_envs_share_one_forward():
     rows = rt.act([{"dummy": 1}, {"dummy": 2}])
     assert rows.shape == (2, 19)
     assert rt.counter[0] == 1
+
+
+# --- 底座偏移补偿 ------------------------------------------------------------
+
+
+def _rot(theta: float) -> np.ndarray:
+    c, s = np.cos(theta), np.sin(theta)
+    return np.array([[c, -s], [s, c]])
+
+
+def _rotz3(theta: float) -> np.ndarray:
+    c, s = np.cos(theta), np.sin(theta)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def _quat_to_mat(q) -> np.ndarray:
+    x, y, z, w = [float(v) for v in q]
+    return np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+        ]
+    )
+
+
+def _world_from_root(p_root: np.ndarray, d: np.ndarray, d_theta: float) -> np.ndarray:
+    """锚点根坐标系位置 -> 当前底座下的世界位置（官方语义 W = R(θ0+dθ)p + t0 + d）。"""
+    return _rot(BASE_ANCHOR_YAW + d_theta) @ p_root + BASE_ANCHOR_XY + d
+
+
+def _shifted_world(
+    anchor_world: np.ndarray, d: np.ndarray, d_theta: float
+) -> np.ndarray:
+    """锚点下看到的世界位置 -> 底座被平移/转之后看到的世界位置（同一组根坐标系位形）。"""
+    return _rot(d_theta) @ (anchor_world - BASE_ANCHOR_XY) + BASE_ANCHOR_XY + d
+
+
+def _fake_obs(eef_xy: np.ndarray) -> dict:
+    eef = np.zeros((2, 3), dtype=np.float32)
+    eef[:, :2] = np.asarray(eef_xy, dtype=np.float32)
+    eef[:, 2] = 0.989
+    return {"eef_pos": eef}
+
+
+def test_estimate_zero_at_anchor():
+    d, theta, resid = estimate_base_offset(TEMPLATE_EEF_XY)
+    assert d is not None
+    assert np.linalg.norm(d) == pytest.approx(0.0, abs=1e-9)
+    assert theta == pytest.approx(0.0, abs=1e-9)
+    assert resid == pytest.approx(0.0, abs=1e-9)
+
+
+@pytest.mark.parametrize(
+    "dx,dy,deg",
+    [
+        (0.08, -0.06, 8.0),
+        (-0.10, 0.10, -10.0),
+        (0.03, 0.02, 1.5),
+        (0.0, 0.0, -9.9),
+    ],
+)
+def test_estimate_recovers_injected_shift(dx, dy, deg):
+    d_true = np.array([dx, dy])
+    th_true = np.radians(deg)
+    observed = np.stack([_shifted_world(q, d_true, th_true) for q in TEMPLATE_EEF_XY])
+    d, theta, resid = estimate_base_offset(observed)
+    assert d is not None
+    assert np.allclose(d, d_true, atol=1e-9)
+    assert theta == pytest.approx(th_true, abs=1e-9)
+    assert resid == pytest.approx(0.0, abs=1e-9)
+
+
+def test_estimate_rejects_non_rigid_pose():
+    # 两臂挤到一起：任何刚体变换都对不上模板 → 必须放弃补偿
+    d, _, resid = estimate_base_offset(np.array([[0.30, -0.60], [0.32, -0.61]]))
+    assert d is None
+    assert resid > 0.02
+
+
+def test_estimate_rejects_out_of_range_shift():
+    # 刚体但幅度 0.4 m，超出官方抖动范围 → 不补（防止把别的异常当底座偏移）
+    d, _, _ = estimate_base_offset(TEMPLATE_EEF_XY + np.array([0.40, 0.0]))
+    assert d is None
+
+
+def test_apply_base_fix_preserves_world_pose():
+    rng = np.random.default_rng(7)
+    for _ in range(50):
+        row = np.zeros(19, dtype=np.float64)
+        row[0:3] = rng.uniform(-0.4, 0.4, 3) + np.array([0.35, 0.30, 0.99])
+        row[7:10] = rng.uniform(-0.4, 0.4, 3) + np.array([0.35, -0.30, 0.99])
+        q = rng.normal(size=4)
+        row[3:7] = q / np.linalg.norm(q)
+        q = rng.normal(size=4)
+        row[10:14] = q / np.linalg.norm(q)
+        row[16:19] = rng.uniform(-1, 1, 3)
+
+        d = rng.uniform(-0.10, 0.10, 2)
+        th = float(rng.uniform(-0.1745, 0.1745))
+        fixed = apply_base_fix(row, d, th)
+
+        for a in (0, 7):
+            want = _world_from_root(
+                row[a : a + 2], np.zeros(2), 0.0
+            )  # 锚点下的世界位置
+            got = _world_from_root(fixed[a : a + 2], d, th)  # 补偿后应落到同一世界位置
+            assert np.allclose(got, want, atol=1e-6)
+            want_r = _rotz3(BASE_ANCHOR_YAW) @ _quat_to_mat(row[a + 3 : a + 7])
+            got_r = (
+                _rotz3(BASE_ANCHOR_YAW)
+                @ _rotz3(th)
+                @ _quat_to_mat(fixed[a + 3 : a + 7])
+            )
+            assert np.allclose(got_r, want_r, atol=1e-6)
+        # 底盘速度同样只是旋转
+        assert np.allclose(fixed[16:18], _rot(-th) @ row[16:18], atol=1e-6)
+        # 夹爪不动
+        assert fixed[14] == pytest.approx(row[14]) and fixed[15] == pytest.approx(
+            row[15]
+        )
+
+
+def test_apply_base_fix_noop_for_zero():
+    row = np.arange(19, dtype=np.float64) / 10.0
+    row[3:7] = [0, 0, 0, 1]
+    row[10:14] = [0, 0, 0, 1]
+    out = apply_base_fix(row, np.zeros(2), 0.0)
+    assert np.allclose(out, row, atol=1e-6)
+
+
+def test_runtime_skips_fix_when_first_frame_is_terminal():
+    """episode 结束那一帧被重复使用时配准会失败；下一次拿到真 reset 帧必须补上。"""
+    rt = _bare_runtime(reuse=5, base_fix=True)
+    d_true = np.array([0.06, -0.04])
+    th = np.radians(5.0)
+    shifted = np.stack([_shifted_world(q, d_true, th) for q in TEMPLATE_EEF_XY])
+
+    rt.act([_fake_obs(np.array([[0.30, -0.60], [0.32, -0.61]]))])  # 末态帧：拒绝
+    assert rt.base_delta.get(0) is None
+    rt.act([_fake_obs(shifted)])  # 真首帧：反解成功
+    d, theta = rt.base_delta[0]
+    assert np.allclose(d, d_true, atol=1e-6) and theta == pytest.approx(th, abs=1e-6)
+    assert rt.base_applied == 1
+    rt.reset(0)
+    assert 0 not in rt.base_delta
