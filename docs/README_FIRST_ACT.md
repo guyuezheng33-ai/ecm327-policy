@@ -5,6 +5,8 @@
 Read this file first. **This package is a replacement candidate for attempt 1**, not an addition:
 attempt 1 shipped a zero-training replay of one demonstration; this one ships the organizers' own
 ACT baseline (`checkpoint-40000`) wrapped in a policy server that actually reads observations.
+If more than one file was accepted for the same attempt, use **this** one — it is the same policy
+plus the base-pose compensation described in §2.1, and it is a strict superset in behaviour.
 
 **We do not claim a score.** Nothing here has been run on the official simulator; we have no GPU
 and no Isaac Sim. What is claimed is narrower and checkable: the container starts, speaks the
@@ -40,6 +42,39 @@ exactly like attempt 1. Weights are baked into the image; nothing is downloaded 
 | Chunk / reuse | chunk 100, reuse **10** (`ECM27_ACT_REUSE`, 1 = every step) |
 | Action dim | model 20 (legacy) → **19** by the README wheel formula |
 | Gripper | passes through as ±1 (negative = closed), as in the training data |
+| Base-pose compensation | on by default; `ECM27_BASE_FIX=0` disables — see §2.1 |
+
+### 2.1 The one thing we added around the checkpoint
+
+The evaluator resamples the base every episode (`ROBOT_RESET_POS_DEV_X/Y = 0.10` m,
+`ROBOT_RESET_YAW_DEV = 0.1745` rad), while actions are **absolute end-effector poses in the root
+frame**. A displaced base therefore shifts the entire action stream in world coordinates by up to
+~15 cm (10 cm translation, plus `|p|·δ ≈ 0.10` m of rotation), and the policy cannot correct it from
+inside the root frame: its state is three cameras plus 77 joint values, **the base pose is not in it**.
+
+It is recoverable from the first frame, because `eef_pos` is in world axes relative to the
+environment origin. Two ends of a rigid body give the offset directly: register the first frame's two
+`eef_pos` points against the anchor template (left `(0.1010, −0.5007)`, right `(0.6990, −0.5007)`,
+measured over 227 demos with zero spread) to get `(d, dθ)`, then map actions back through
+`p = Rz(−dθ)·(p* − R₀⁻¹d)`, with pose and base velocity left-multiplied by `Rz(−dθ)` and the grippers
+untouched.
+
+This is not an assumption about the API — it is measured on the organizers' own files. Fitting the
+root-frame `obs/raw_action/lpose_abs` against world-frame `obs/eef_pos` over all 227 demonstrations
+returns base yaw **+90.000°**, base xy **(0.4000, −0.8500)** and a registration residual of
+**0.000 mm**, i.e. `W = R(θ₀)·p_root + t₀` holds exactly.
+
+Verification (`base_fix_realdirect_probe.py`, 227 real demonstrations):
+
+| Check | Result |
+| --- | --- |
+| Back-solve on the 227 real first frames | all `d = 0.000 mm`, `θ = 0.00000°`; worst residual **0.0169 mm** — no false positives |
+| 454 injected shifts (±0.10 m / ±10°) | displacement error max **0.0266 mm**, angle error max **5.7e-6°**, zero rejections |
+| Runtime with / without compensation at the anchor | max output difference **0.0** (bit-identical) |
+
+The last row is the point: **when the base sits on the anchor, this code changes nothing**, and any
+frame failing the gate (residual >20 mm, `|d|` >0.15 m, `|θ|` >0.20 rad) is passed through untouched.
+It can only act when a displacement is actually measurable, and then it acts on geometry alone.
 
 ## 3. Measured here (CPU, no simulator)
 
@@ -61,13 +96,15 @@ left pos / right pos / grippers — i.e. ACT is 2–8× closer to the recorded a
 **A. Registry reference**
 
 ```
-ghcr.io/guyuezheng33-ai/ecm327-policy-act@sha256:0101487e270d423b9a7fdd27d3c2a5621606c546c22ea0fc76393bc606844194
+ghcr.io/guyuezheng33-ai/ecm327-policy-act@sha256:fad3ca924c6294c1311d39c542bd1936fc71b28990b413d4a787ed764af1a67c
 ```
 
-Anonymous pull verified against the registry index (`linux/amd64`), built by CI from commit
-`456c3e7`. Pin the digest, not `:act`. The attempt-1 replay image
-(`ghcr.io/guyuezheng33-ai/ecm327-policy@sha256:5cd45f73…428daea`) is unchanged and still pullable
-if the organizers want to compare the two.
+Anonymous pull verified against the registry index (`linux/amd64` → `sha256:72e34dbd…6951744`),
+built by CI from commit `9198961` (workflow run 48089275867, green, container smoke included). The
+`app/policy/act_policy.py` inside that image was read back out of the registry layer and does contain
+the compensation code. Pin the digest, not `:act` (or the per-run tag `:4`). The previous ACT image
+`sha256:0101487e…606844194` (`:3`) stays pullable, as does the attempt-1 replay image
+(`ghcr.io/guyuezheng33-ai/ecm327-policy@sha256:5cd45f73…428daea`), if the organizers want to compare.
 
 **B. Build from source in this package**
 
@@ -98,14 +135,17 @@ docker run --rm --network <evaluator-network> -e ECM27_EVAL_ENDPOINT=<host:port>
 - `policy/smoke_local.py --entry policy/act_policy.py`: mock server on the real proto, 19-dim,
   no NaN, no out-of-range values, one forward per 10 steps → **PASS**.
 - `policy/act_selfcheck.py`: real frames, latency and per-channel MAE as in §3.
-- `pytest tests`: 35 pass (7 of them ACT-specific), ruff clean.
+- `pytest tests`: 45 pass (17 of them ACT-specific, including 8 for the base-pose compensation),
+  ruff clean.
 - Attempt-1 replay path re-run after the shared `smoke_local.py` edit: still **PASS**.
 
 ## 7. Boundaries, stated up front
 
 - The checkpoint was trained on demonstrations whose base never moves (std 0). The evaluator
-  randomises the base ±10 cm / ±10°. **This is a distribution shift we cannot test here.** A low
-  score is a live possibility; a crash or an illegal action is not, within what we could measure.
+  randomises the base ±10 cm / ±10°. §2.1 realigns the **geometry** of that shift, but it cannot fix
+  the other half of the problem: the cameras also see a different viewpoint, and nothing here was
+  tested in simulation. **This is a distribution shift we cannot evaluate**, so a low score is a
+  live possibility; a crash or an illegal action is not, within what we could measure.
 - No fine-tuning. With no GPU and no simulator, "we improved the weights" would be unverifiable,
   so it was not attempted.
 - The base channels carry small non-zero residuals (max 0.31, mean 0.039). Left as-is rather than

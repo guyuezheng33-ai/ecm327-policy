@@ -100,7 +100,7 @@ python policy\act_selfcheck.py --manifest <probe>/manifest.json --ckpt $env:ECM2
 `Dockerfile.act` + `.github/workflows/build-act-image.yml`：CI 从官方 HF 仓拉 checkpoint-40000
 （权重不进 git），装 CPU 轮子（`torch==2.11.0` + `torchvision==0.26.0`）、`lerobot==0.6.1`、
 `opencv-python-headless`，构建时跑一次自检（动作维度 20、chunk ≥ reuse、19 维输出、无 NaN），
-推到 `ghcr.io/<owner>/ecm327-policy-act`，然后把刚推的镜像拉回来、连假评测服务端跑 30 步（`policy/mock_server.py`）：容器起不来、连不上、动作不合法都会让构建失败。当前公开 digest：`sha256:0101487e…606844194`。
+推到 `ghcr.io/<owner>/ecm327-policy-act`，然后把刚推的镜像拉回来、连假评测服务端跑 30 步（`policy/mock_server.py`）：容器起不来、连不上、动作不合法都会让构建失败。当前公开 digest：`sha256:fad3ca92…1a67c`（index，amd64 子 `72e34dbd…6951744`，由 `9198961` 构建，CI run 48089275867 全绿；把该 index 的 `app/policy/act_policy.py` 层从 registry 取回复核过，确有底座补偿代码）。上一版 `sha256:0101487e…606844194`（tag `:3`）仍可拉。
 
 ## 7. 边界（先写死，避免事后找补）
 
