@@ -100,6 +100,12 @@ We therefore zero them by default (`ECM27_BASE_PIN=0` restores the raw output; t
 A second benefit falls out of it: with the base no longer moving after the first frame, §2.1's
 offset estimate stays valid for the whole episode instead of for a few seconds.
 
+This is not only our reading of the code. In the public tracker the organizers confirmed it on
+2026-12-08: issue #3 ("how will the base command in `actions[16:20]` be executed?") was closed with
+*"Fixed — actions now drive base velocity directly"*, and issue #5 got *"base velocity is executed"*.
+The same comment also confirms the reset pose is `(0.40, −0.85) ± 10 cm` — the numbers §2.1 measures
+against.
+
 ## 3. Measured here (CPU, no simulator)
 
 Real demonstration frames, cold-start single step:
@@ -120,15 +126,15 @@ left pos / right pos / grippers — i.e. ACT is 2–8× closer to the recorded a
 **A. Registry reference**
 
 ```
-ghcr.io/guyuezheng33-ai/ecm327-policy-act@sha256:fad3ca924c6294c1311d39c542bd1936fc71b28990b413d4a787ed764af1a67c
+ghcr.io/guyuezheng33-ai/ecm327-policy-act@sha256:c02d25ceb50a0afe63a7aa165d889cf0d8b2f4a0a8ee88210709636a53706b20
 ```
 
-Anonymous pull verified against the registry index (`linux/amd64` → `sha256:72e34dbd…6951744`),
-built by CI from commit `9198961` (workflow run 48089275867, green, container smoke included; the
-commit after it, `9a71b46`, touches documentation only). The
-`app/policy/act_policy.py` inside that image was read back out of the registry layer and does contain
-the compensation code. Pin the digest, not `:act` (or the per-run tag `:4`). The previous ACT image
-`sha256:0101487e…606844194` (`:3`) stays pullable, as does the attempt-1 replay image
+Anonymous pull verified against the registry index (`linux/amd64` → `sha256:44e711cd…d537df5e`),
+built by CI from commit `3e4d0eb` (workflow run 48838121994, green, container smoke included). The
+`app/policy/act_policy.py` inside that image was read back out of the registry layer (19,003 chars,
+`base_pin` ×6, `_hold` ×3) and is the same file as in this archive. Pin the digest, not `:act` (or a
+per-run tag). The earlier ACT images `sha256:fad3ca92…1a67c` (`:4`, base-pose compensation only) and
+`sha256:0101487e…606844194` (`:3`) stay pullable, as does the attempt-1 replay image
 (`ghcr.io/guyuezheng33-ai/ecm327-policy@sha256:5cd45f73…428daea`), if the organizers want to compare.
 
 **B. Build from source in this package**
@@ -164,10 +170,14 @@ docker run --rm --network <evaluator-network> -e ECM27_EVAL_ENDPOINT=<host:port>
 - `policy/smoke_local.py --entry policy/act_policy.py`: mock server on the real proto, 19-dim,
   no NaN, no out-of-range values, one forward per 10 steps → **PASS**.
 - `policy/act_selfcheck.py`: real frames, latency and per-channel MAE as in §3.
-- `pytest tests`: 48 pass (20 of them ACT-specific, including 8 for the base-pose compensation,
-  3 for the base pin),
+- `pytest tests`: 50 pass (22 of them ACT-specific, including 8 for the base-pose compensation,
+  3 for the base pin and 2 for the failure-path holds),
   ruff clean.
 - Attempt-1 replay path re-run after the shared `smoke_local.py` edit: still **PASS**.
+- Failure paths are tested too, because a crash costs an episode: a forward pass that raises or
+  returns non-finite values holds the last commanded row (emitting zeros would aim both arms at the
+  robot's own base), and a `Step` that fails for any reason other than `FAILED_PRECONDITION` re-reads
+  observations instead of re-sending the action.
 
 ## 7. Boundaries, stated up front
 
