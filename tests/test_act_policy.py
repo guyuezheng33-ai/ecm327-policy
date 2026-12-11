@@ -36,17 +36,31 @@ def test_wheels_to_base_forward():
 
 def test_wheels_to_base_lateral_and_yaw():
     a20 = np.zeros(20, dtype=np.float32)
-    a20[16:20] = [1.0, -1.0, 1.0, -1.0]  # 左右反向 → 纯横移
+    a20[16:20] = [-1.0, 1.0, 1.0, -1.0]  # 官方轮速合成里的纯横移
     out = wheels_to_base(a20)
     assert out[16] == pytest.approx(0.0)
-    assert out[17] == pytest.approx(-1.0)
+    assert out[17] == pytest.approx(1.0)
     assert out[18] == pytest.approx(0.0)
 
-    a20[16:20] = [-1.0, 1.0, 1.0, -1.0]  # 对角反向 → 纯自转
+    a20[16:20] = [1.0, -1.0, 1.0, -1.0]  # 纯自转
     out = wheels_to_base(a20)
     assert out[16] == pytest.approx(0.0)
     assert out[17] == pytest.approx(0.0)
-    assert out[18] == pytest.approx(1.0)
+    assert out[18] == pytest.approx(-1.0)
+
+
+@pytest.mark.parametrize(
+    "vx,vy,wz",
+    [(0.2, 0.0, 0.0), (0.0, -0.3, 0.0), (0.0, 0.0, 0.5), (0.12, 0.07, -0.21)],
+)
+def test_wheels_to_base_inverts_the_official_wheel_mapping(vx, vy, wz):
+    # 官方 GalbotBaseVelocityAction：w = (vx-vy-wz, vx+vy+wz, vx+vy-wz, vx-vy+wz)
+    a20 = np.zeros(20, dtype=np.float32)
+    a20[16:20] = [vx - vy - wz, vx + vy + wz, vx + vy - wz, vx - vy + wz]
+    out = wheels_to_base(a20)
+    assert out[16] == pytest.approx(vx, abs=1e-6)
+    assert out[17] == pytest.approx(vy, abs=1e-6)
+    assert out[18] == pytest.approx(wz, abs=1e-6)
 
 
 def test_sanitize_clips_and_normalizes_quaternion():

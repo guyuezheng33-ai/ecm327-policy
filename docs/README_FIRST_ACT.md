@@ -42,7 +42,7 @@ exactly like attempt 1. Weights are baked into the image; nothing is downloaded 
 | Checkpoint | `sgeaichallenge/ecm27_sim_track` → `checkpoint-40000/pretrained_model` |
 | sha256 (model.safetensors) | `065552ca4c31e9c11bb21e9894087d65c29067a784959dcdc76d1d060bd35af2` |
 | Chunk / reuse | chunk 100, reuse **10** (`ECM27_ACT_REUSE`, 1 = every step) |
-| Action dim | model 20 (legacy) → **19** by the README wheel formula |
+| Action dim | model 20 (legacy) → **19** by the evaluator's own wheel formula (see §2.3) |
 | Gripper | passes through as ±1 (negative = closed), as in the training data |
 | Base-pose compensation | on by default; `ECM27_BASE_FIX=0` disables — see §2.1 |
 | Base (chassis) channels | **pinned to zero** by default; `ECM27_BASE_PIN=0` disables — see §2.2 |
@@ -88,8 +88,8 @@ rather than resisted by wheel friction.
 
 | Measured | Value |
 | --- | --- |
-| 227 successful demos (1,290,046 steps): base speed | max **0.024 m/s**, mean 0.0012; net drift over a demo, median **2.2 cm**, max 5.5 cm |
-| Same checkpoint replayed on one real demo episode (7,030 steps) | `vx` max **0.286**, `vy` max **0.755**, `wz` max **0.710**; integrated at 0.02 s → **2.94 m** net translation, **2.66 rad** net yaw, 8.02 m of path |
+| 227 successful demos (1,290,046 steps): base speed | max **0.010 m/s**, mean 0.00058; net drift over a demo, median **2.7 cm**, max 4.8 cm |
+| Same checkpoint replayed on one real demo episode (7,030 steps) | `vx` max **0.286**, `vy` max **0.755**, `wz` max **0.710**; integrated at 0.02 s → **3.13 m** net translation, **2.44 rad** net yaw, 11.2 m of path |
 
 Every successful demonstration performs the whole chamber task with a static base — the arm reaches
 the chamber, the lid and the wipe surfaces without repositioning. So the correct value of these three
@@ -105,6 +105,26 @@ This is not only our reading of the code. In the public tracker the organizers c
 *"Fixed — actions now drive base velocity directly"*, and issue #5 got *"base velocity is executed"*.
 The same comment also confirms the reset pose is `(0.40, −0.85) ± 10 cm` — the numbers §2.1 measures
 against.
+
+### 2.3 A documentation trap we had to resolve: the wheel formula
+
+The README converts the 20-dim legacy action with
+
+```
+vx=(w1+w2+w3+w4)/4   vy=(-w1+w2-w3+w4)/4   wz=(-w1+w2+w3-w4)/4
+```
+
+but the code that actually executes, `robofinals/distributed/grpc_policy.py` (the 20-dim branch),
+uses
+
+```
+vx=(w1+w2+w3+w4)/4   vy=(-w1+w2+w3-w4)/4   wz=(-w1+w2-w3+w4)/4
+```
+
+i.e. the README's lateral and yaw lines are **swapped**. The code is right: it is the exact inverse
+of `GalbotBaseVelocityAction`'s `wheel_vel = (vx−vy−wz, vx+vy+wz, vx+vy−wz, vx−vy+wz)`. We follow the
+code — §2.1's `wheels_to_base` is tested against that composition for four (vx, vy, wz) triples — and
+because §2.2 pins the base, the difference is inert in the submitted configuration either way.
 
 ## 3. Measured here (CPU, no simulator)
 
@@ -170,8 +190,8 @@ docker run --rm --network <evaluator-network> -e ECM27_EVAL_ENDPOINT=<host:port>
 - `policy/smoke_local.py --entry policy/act_policy.py`: mock server on the real proto, 19-dim,
   no NaN, no out-of-range values, one forward per 10 steps → **PASS**.
 - `policy/act_selfcheck.py`: real frames, latency and per-channel MAE as in §3.
-- `pytest tests`: 50 pass (22 of them ACT-specific, including 8 for the base-pose compensation,
-  3 for the base pin and 2 for the failure-path holds),
+- `pytest tests`: 54 pass (26 of them ACT-specific, including 8 for the base-pose compensation,
+  3 for the base pin, 4 for the wheel-formula inverse and 2 for the failure-path holds),
   ruff clean.
 - Attempt-1 replay path re-run after the shared `smoke_local.py` edit: still **PASS**.
 - Failure paths are tested too, because a crash costs an episode: a forward pass that raises or

@@ -19,8 +19,8 @@
    再把动作逆变换回当前底座。实测反解残差 0.000 mm、注入 ±10 cm/±10° 偏移还原误差
    ≤0.0012 mm；若底座没被偏移，补偿量恰为 0，是严格 no-op。门控见文件头常量。
 6. **底盘钉死（默认开，`ECM27_BASE_PIN=0` 可关）。** 检查点给的底盘三通道是分布外的：把它的
-   预测按 0.02 s 积分，一条 140 s 的演示会净漂 **2.94 m / 2.66 rad**（单通道 |v| 最大 0.75），
-   而 227 条**成功**演示里底盘净位移中位 2.2 cm、最大 5.5 cm、|v| 最大 0.024——也就是说
+   预测按 0.02 s 积分，一条 140 s 的演示会净漂 **3.13 m / 2.44 rad**（单通道 |v| 最大 0.75），
+   而 227 条**成功**演示里底盘净位移中位 2.7 cm、最大 4.8 cm、|v| 最大 0.010——也就是说
    任务不需要底盘动，模型却会把它开走（官方把 vx/vy/wz 直接 `write_root_velocity_to_sim`，
    不是轮子软约束）。所以默认把 16:19 三通道置零：既对齐演示分布，也让第 5 点的首帧底座
    估计在整个 episode 内保持有效。
@@ -101,12 +101,19 @@ def decode(observation) -> dict:
 
 
 def wheels_to_base(a20: np.ndarray) -> np.ndarray:
-    """20 维 legacy 的末 4 维（四轮轮速）折算成 19 维的 vx/vy/wz。"""
+    """20 维 legacy 的末 4 维（四轮轮速）折算成 19 维的 vx/vy/wz。
+
+    公式以**评测端的执行代码**为准，不以 README 为准：README 给的是
+    `vy=(-w1+w2-w3+w4)/4`、`wz=(-w1+w2+w3-w4)/4`，而 `robofinals/distributed/grpc_policy.py`
+    （20 维分支）与 `GalbotBaseVelocityAction.apply_actions` 的轮速合成式互为逆，实际是
+    `vy=(-w1+w2+w3-w4)/4`、`wz=(-w1+w2-w3+w4)/4`——即 README 把横向与转向两路写反了。
+    执行端为准，这里按执行端写。底盘默认钉零（见 ACTRuntime.base_pin），此函数在不钉零时才起作用。
+    """
     w1, w2, w3, w4 = a20[16], a20[17], a20[18], a20[19]
     out = np.asarray(a20[:19], dtype=np.float32).copy()
     out[16] = (w1 + w2 + w3 + w4) / 4.0
-    out[17] = (-w1 + w2 - w3 + w4) / 4.0
-    out[18] = (-w1 + w2 + w3 - w4) / 4.0
+    out[17] = (-w1 + w2 + w3 - w4) / 4.0
+    out[18] = (-w1 + w2 - w3 + w4) / 4.0
     return out
 
 
@@ -361,7 +368,7 @@ class ACTRuntime:
                 rows.append(self._hold(i))  # 宁可保持上一条命令，也不发 0（0 会把臂驱向根部）
                 continue
             if self.base_pin:
-                # 演示里底盘净位移中位 2.2 cm、|v| 最大 0.024；检查点会把它开走 2.94 m。
+                # 演示里底盘净位移中位 2.7 cm、|v| 最大 0.010；检查点会把它开走 3.13 m。
                 # 直接置零：与成功演示的分布一致，也让首帧底座估计在整个 episode 内有效。
                 row19[16:19] = 0.0
             delta = self.base_delta.get(i)
