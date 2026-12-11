@@ -191,8 +191,9 @@ docker run --rm --network <evaluator-network> -e ECM27_EVAL_ENDPOINT=<host:port>
 - `policy/smoke_local.py --entry policy/act_policy.py`: mock server on the real proto, 19-dim,
   no NaN, no out-of-range values, one forward per 10 steps → **PASS**.
 - `policy/act_selfcheck.py`: real frames, latency and per-channel MAE as in §3.
-- `pytest tests`: 54 pass (26 of them ACT-specific, including 8 for the base-pose compensation,
-  3 for the base pin, 4 for the wheel-formula inverse and 2 for the failure-path holds),
+- `pytest tests`: 54 pass in the repository (26 of them ACT-specific, including 8 for the base-pose
+  compensation, 3 for the base pin, 4 for the wheel-formula inverse and 2 for the failure-path holds);
+  the archive ships 51, because three need a repo-only helper),
   ruff clean.
 - Attempt-1 replay path re-run after the shared `smoke_local.py` edit: still **PASS**.
 - Failure paths are tested too, because a crash costs an episode: a forward pass that raises or
