@@ -123,7 +123,7 @@ python policy\act_selfcheck.py --manifest <probe>/manifest.json --ckpt $env:ECM2
 `Dockerfile.act` + `.github/workflows/build-act-image.yml`：CI 从官方 HF 仓拉 checkpoint-40000
 （权重不进 git），装 CPU 轮子（`torch==2.11.0` + `torchvision==0.26.0`）、`lerobot==0.6.1`、
 `opencv-python-headless`，构建时跑一次自检（动作维度 20、chunk ≥ reuse、19 维输出、无 NaN），
-推到 `ghcr.io/<owner>/ecm327-policy-act`，然后把刚推的镜像拉回来、连假评测服务端跑 30 步（`policy/mock_server.py`）：容器起不来、连不上、动作不合法都会让构建失败。当前公开 digest：`sha256:c02d25ce…53706b20`（index，amd64 子 `44e711cd…d537df5e`，由 `3e4d0eb` 构建，CI run 48838121994 全绿；把该 index 的 `app/policy/act_policy.py` 层从 registry 取回复核过：19,003 字，含 `base_pin`/`_hold`）。更早的 `sha256:fad3ca92…1a67c`（`:4`，只有底座补偿）与 `sha256:0101487e…606844194`（`:3`）仍可拉。
+推到 `ghcr.io/<owner>/ecm327-policy-act`，然后把刚推的镜像拉回来、连假评测服务端跑 30 步（`policy/mock_server.py`）：容器起不来、连不上、动作不合法都会让构建失败。当前公开 digest：`sha256:01ba0b3a…02ce3c`（index，amd64 子 `9afc3d66…7cf1c0`，由 `9ce4625` 构建，CI run 48840542644 全绿；把该 index 的 `app/policy/act_policy.py` 层从 registry 取回复核过：19,347 字，含 `base_pin`/`_hold`/轮速公式说明）。更早的 `sha256:c02d25ce…53706b20`（`:6`，无公式修正）、`sha256:fad3ca92…1a67c`（`:4`，只有底座补偿）与 `sha256:0101487e…606844194`（`:3`）仍可拉。
 
 ## 7. 边界（先写死，避免事后找补）
 

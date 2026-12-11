@@ -146,15 +146,16 @@ left pos / right pos / grippers — i.e. ACT is 2–8× closer to the recorded a
 **A. Registry reference**
 
 ```
-ghcr.io/guyuezheng33-ai/ecm327-policy-act@sha256:c02d25ceb50a0afe63a7aa165d889cf0d8b2f4a0a8ee88210709636a53706b20
+ghcr.io/guyuezheng33-ai/ecm327-policy-act@sha256:01ba0b3a20d1324f245bf87eea0c15de1b01da79a389ecf4ca69fea04b02ce3c
 ```
 
-Anonymous pull verified against the registry index (`linux/amd64` → `sha256:44e711cd…d537df5e`),
-built by CI from commit `3e4d0eb` (workflow run 48838121994, green, container smoke included). The
-`app/policy/act_policy.py` inside that image was read back out of the registry layer (19,003 chars,
-`base_pin` ×6, `_hold` ×3) and is the same file as in this archive. Pin the digest, not `:act` (or a
-per-run tag). The earlier ACT images `sha256:fad3ca92…1a67c` (`:4`, base-pose compensation only) and
-`sha256:0101487e…606844194` (`:3`) stay pullable, as does the attempt-1 replay image
+Anonymous pull verified against the registry index (`linux/amd64` → `sha256:9afc3d66…7cf1c0`),
+built by CI from commit `9ce4625` (workflow run 48840542644, green, container smoke included). The
+`app/policy/act_policy.py` inside that image was read back out of the registry layer (19,347 chars,
+`base_pin` ×7, `_hold` ×3) and is the same file as in this archive. Pin the digest, not `:act` (or a
+per-run tag). The earlier ACT images `sha256:c02d25ce…53706b20` (`:6`, no wheel-formula fix),
+`sha256:fad3ca92…1a67c` (`:4`, base-pose compensation only) and `sha256:0101487e…606844194` (`:3`)
+stay pullable, as does the attempt-1 replay image
 (`ghcr.io/guyuezheng33-ai/ecm327-policy@sha256:5cd45f73…428daea`), if the organizers want to compare.
 
 **B. Build from source in this package**
