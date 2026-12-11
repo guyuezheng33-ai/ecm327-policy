@@ -87,6 +87,8 @@ def _bare_runtime(reuse: int, base_fix: bool = False, base_pin: bool = False):
     rt.base_resid = {}
     rt.base_applied = 0
     rt.base_skipped = 0
+    rt.last_row = {}
+    rt.holds = 0
 
     def fake_forward(obs_list):
         rt.counter[0] += 1
@@ -149,6 +151,36 @@ def test_base_pin_and_fix_compose():
     row = rt.act([{"eef_pos": np.asarray(TEMPLATE_EEF_XY, dtype=np.float32)}])[0]
     assert np.all(row[16:19] == 0.0)
     assert np.all(np.isfinite(row))
+
+
+def test_nonfinite_chunk_holds_instead_of_zeroing():
+    # 发 NaN 时绝不能把臂命令到根部（0,0,0 在机器人身体里）；必须保持上一条命令
+    rt = _bare_runtime(reuse=1)
+    good = rt.act([{"dummy": 1}])[0]
+    assert np.all(np.isfinite(good))
+
+    def nan_forward(obs_list):
+        rt.counter[0] += 1
+        return [np.full((100, 20), np.nan, dtype=np.float32) for _ in obs_list]
+
+    rt._forward = nan_forward  # type: ignore[assignment]
+    held = rt.act([{"dummy": 1}])[0]
+    assert np.array_equal(held, good)
+    assert rt.holds == 1
+
+
+def test_hold_without_history_is_a_static_legal_row():
+    rt = _bare_runtime(reuse=1)
+
+    def explode(obs_list):
+        raise RuntimeError("forward blew up")
+
+    rt._forward = explode  # type: ignore[assignment]
+    row = rt.act([{"dummy": 1}])[0]
+    assert np.all(row[0:3] == 0.0) and np.all(row[7:10] == 0.0)
+    assert np.allclose(row[3:7], [1, 0, 0, 0]) and np.allclose(row[10:14], [1, 0, 0, 0])
+    assert np.all(row[16:19] == 0.0)
+    assert rt.holds == 1
 
 
 # --- 底座偏移补偿 ------------------------------------------------------------

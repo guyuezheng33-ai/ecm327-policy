@@ -133,6 +133,10 @@ the compensation code. Pin the digest, not `:act` (or the per-run tag `:4`). The
 
 **B. Build from source in this package**
 
+In the submitted archive, `Dockerfile` and `Dockerfile.act` are byte-identical and both build **this**
+policy, so the archive behaves the same whichever name a pipeline picks; the attempt-1 replay image
+is a separate deliverable with its own digest above.
+
 ```bash
 # weights are not in this zip (197 MB); fetch them where the build has network
 python -m pip install huggingface_hub

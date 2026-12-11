@@ -261,6 +261,9 @@ class ACTRuntime:
             "false",
             "False",
         )
+        # 异常兜底：前向/解码出错时保持上一条命令，而不是把臂命令到根部
+        self.last_row: dict[int, np.ndarray] = {}
+        self.holds = 0
 
     # --- 观测 → 网络输入 -------------------------------------------------
     def _obs_tensor(self, obs: dict, key: str):
@@ -333,18 +336,30 @@ class ACTRuntime:
             or self.ptr.get(i, 0) >= min(self.reuse, len(self.chunk[i]))
         ]
         if pending:
-            chunks = self._forward([observations[i] for i in pending])
-            for i, ch in zip(pending, chunks):
-                self.chunk[i] = ch
-                self.ptr[i] = 0
+            try:
+                chunks = self._forward([observations[i] for i in pending])
+            except Exception as error:  # noqa: BLE001 — 一次前向失败不该终止整局
+                print(f"[act-policy] forward failed: {error!r}", flush=True)
+                chunks = None
+            if chunks is not None:
+                for i, ch in zip(pending, chunks):
+                    self.chunk[i] = ch
+                    self.ptr[i] = 0
 
         rows = []
         for i in range(len(observations)):
             self._ensure_base_delta(i, observations[i])
             p = self.ptr.get(i, 0)
-            row = self.chunk[i][min(p, len(self.chunk[i]) - 1)]
-            self.ptr[i] = p + 1
-            row19 = wheels_to_base(row)
+            try:
+                row = self.chunk[i][min(p, len(self.chunk[i]) - 1)]
+                self.ptr[i] = p + 1
+                row19 = wheels_to_base(row)
+            except Exception:  # noqa: BLE001 — 任何异常都不该让整局丢分
+                rows.append(self._hold(i))
+                continue
+            if not np.all(np.isfinite(row19)):
+                rows.append(self._hold(i))  # 宁可保持上一条命令，也不发 0（0 会把臂驱向根部）
+                continue
             if self.base_pin:
                 # 演示里底盘净位移中位 2.2 cm、|v| 最大 0.024；检查点会把它开走 2.94 m。
                 # 直接置零：与成功演示的分布一致，也让首帧底座估计在整个 episode 内有效。
@@ -352,8 +367,21 @@ class ACTRuntime:
             delta = self.base_delta.get(i)
             if delta is not None:
                 row19 = apply_base_fix(row19, *delta)
-            rows.append(sanitize(row19))
+            out = sanitize(row19)
+            self.last_row[i] = out
+            rows.append(out)
         return np.stack(rows, axis=0)
+
+    def _hold(self, env_index: int) -> np.ndarray:
+        """上一次成功发出的命令；没有则用静止姿态（夹爪张开、四元数单位）。"""
+        self.holds += 1
+        held = self.last_row.get(env_index)
+        if held is not None:
+            return held
+        row = np.zeros(19, dtype=np.float32)
+        row[3] = 1.0
+        row[10] = 1.0
+        return row
 
     def timing(self) -> dict:
         if not self.forward_s:
@@ -377,6 +405,8 @@ class ACTRuntime:
                     float(np.degrees(np.median([th for _, th in est]))), 2
                 )
         out["base_pin"] = self.base_pin
+        if self.holds:
+            out["holds"] = self.holds
         return out
 
 
@@ -422,11 +452,29 @@ def main() -> int:
             transition = client.step(request, timeout=timeout)
         except grpc.RpcError as error:
             if error.code() != grpc.StatusCode.FAILED_PRECONDITION:
+                # 不重发 Step（动作可能已经生效），只重读取一次观测再继续；仍失败才退出。
                 print(
-                    f"[act-policy] rpc end: {error.code()} {error.details()}",
+                    f"[act-policy] rpc error: {error.code()} {error.details()}",
                     flush=True,
                 )
-                break
+                recovered = None
+                for attempt in range(3):
+                    time.sleep(2.0 * (attempt + 1))
+                    try:
+                        recovered = client.get_observation(pb.Empty(), timeout=timeout)
+                        break
+                    except grpc.RpcError as retry_error:
+                        print(
+                            f"[act-policy] observe retry {attempt + 1} failed:"
+                            f" {retry_error.code()}",
+                            flush=True,
+                        )
+                if recovered is None:
+                    print("[act-policy] giving up after retries", flush=True)
+                    break
+                transition = recovered
+                step += 1
+                continue
             transition = client.get_observation(pb.Empty(), timeout=timeout)
         step += 1
         alive = sum(
