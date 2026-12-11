@@ -71,7 +71,7 @@ def test_sanitize_kills_nan():
     assert np.all(np.isfinite(out))
 
 
-def _bare_runtime(reuse: int, base_fix: bool = False):
+def _bare_runtime(reuse: int, base_fix: bool = False, base_pin: bool = False):
     """不加载权重的运行时：只测分块复用与 20→19 的记账。"""
     rt = ACTRuntime.__new__(ACTRuntime)
     rt.reuse = reuse
@@ -81,6 +81,7 @@ def _bare_runtime(reuse: int, base_fix: bool = False):
     rt.forward_s = []
     rt.counter = [0]
     rt.base_fix = base_fix
+    rt.base_pin = base_pin
     rt.base_delta = {}
     rt.base_tries = {}
     rt.base_resid = {}
@@ -123,6 +124,31 @@ def test_batch_envs_share_one_forward():
     rows = rt.act([{"dummy": 1}, {"dummy": 2}])
     assert rows.shape == (2, 19)
     assert rt.counter[0] == 1
+
+
+# --- 底盘钉死 ----------------------------------------------------------------
+
+
+def test_base_pin_zeroes_base_channels():
+    rt = _bare_runtime(reuse=5, base_pin=True)
+    rows = rt.act([{"dummy": 1}])
+    assert np.all(rows[:, 16:19] == 0.0)
+    assert rt.base_pin is True
+
+
+def test_base_pin_off_passes_base_channels():
+    rt = _bare_runtime(reuse=5)
+    rows = rt.act([{"dummy": 1}])
+    assert np.any(rows[:, 16:19] != 0.0)
+    assert rt.base_pin is False
+
+
+def test_base_pin_and_fix_compose():
+    # 底盘置零后做过底座旋转补偿，仍然必须是零（旋转零向量还是零）
+    rt = _bare_runtime(reuse=5, base_fix=True, base_pin=True)
+    row = rt.act([{"eef_pos": np.asarray(TEMPLATE_EEF_XY, dtype=np.float32)}])[0]
+    assert np.all(row[16:19] == 0.0)
+    assert np.all(np.isfinite(row))
 
 
 # --- 底座偏移补偿 ------------------------------------------------------------

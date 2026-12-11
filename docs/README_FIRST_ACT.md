@@ -6,7 +6,7 @@ Read this file first. **This package is a replacement candidate for attempt 1**,
 attempt 1 shipped a zero-training replay of one demonstration; this one ships the organizers' own
 ACT baseline (`checkpoint-40000`) wrapped in a policy server that actually reads observations.
 If more than one file was accepted for the same attempt, use **this** one — it is the same policy
-plus the base-pose compensation described in §2.1, and it is a strict superset in behaviour.
+plus the two corrections described in §2.1 and §2.2, and it is a strict superset in behaviour.
 
 **We do not claim a score.** Nothing here has been run on the official simulator; we have no GPU
 and no Isaac Sim. What is claimed is narrower and checkable: the container starts, speaks the
@@ -28,7 +28,9 @@ the base is randomised, and that is measurable rather than rhetorical:
 - Estimated per-episode hit rate ≈ **0.25 %**; probability of at least one hit in 20 episodes ≈ 4.9 %.
 
 An observation-driven policy attacks exactly that failure. So this package runs the official ACT
-checkpoint, which sees the three cameras and the 77-dim joint vector.
+checkpoint, which sees the three cameras and the 77-dim joint vector — plus two corrections around
+it, both derived from the organizers' own files rather than from guesswork: the first-frame base
+offset (§2.1) and the pinned base channels (§2.2).
 
 ## 2. What the policy is
 
@@ -43,6 +45,7 @@ exactly like attempt 1. Weights are baked into the image; nothing is downloaded 
 | Action dim | model 20 (legacy) → **19** by the README wheel formula |
 | Gripper | passes through as ±1 (negative = closed), as in the training data |
 | Base-pose compensation | on by default; `ECM27_BASE_FIX=0` disables — see §2.1 |
+| Base (chassis) channels | **pinned to zero** by default; `ECM27_BASE_PIN=0` disables — see §2.2 |
 
 ### 2.1 The one thing we added around the checkpoint
 
@@ -75,6 +78,27 @@ Verification (`base_fix_realdirect_probe.py`, 227 real demonstrations):
 The last row is the point: **when the base sits on the anchor, this code changes nothing**, and any
 frame failing the gate (residual >20 mm, `|d|` >0.15 m, `|θ|` >0.20 rad) is passed through untouched.
 It can only act when a displacement is actually measurable, and then it acts on geometry alone.
+
+### 2.2 The second thing: the base channels are pinned
+
+The checkpoint's last three action channels (`16:19` → `vx, vy, wz`) are severely out of distribution
+with respect to the data it was fitted on, and the evaluator applies them **directly**: the action
+term calls `write_root_velocity_to_sim`, so a commanded velocity is integrated over the episode
+rather than resisted by wheel friction.
+
+| Measured | Value |
+| --- | --- |
+| 227 successful demos (1,290,046 steps): base speed | max **0.024 m/s**, mean 0.0012; net drift over a demo, median **2.2 cm**, max 5.5 cm |
+| Same checkpoint replayed on one real demo episode (7,030 steps) | `vx` max **0.286**, `vy` max **0.755**, `wz` max **0.710**; integrated at 0.02 s → **2.94 m** net translation, **2.66 rad** net yaw, 8.02 m of path |
+
+Every successful demonstration performs the whole chamber task with a static base — the arm reaches
+the chamber, the lid and the wipe surfaces without repositioning. So the correct value of these three
+channels is zero, and the checkpoint's own output would drive the robot metres away from the table.
+We therefore zero them by default (`ECM27_BASE_PIN=0` restores the raw output; the console line and
+`timing()` report `base_pin` either way).
+
+A second benefit falls out of it: with the base no longer moving after the first frame, §2.1's
+offset estimate stays valid for the whole episode instead of for a few seconds.
 
 ## 3. Measured here (CPU, no simulator)
 
@@ -136,7 +160,8 @@ docker run --rm --network <evaluator-network> -e ECM27_EVAL_ENDPOINT=<host:port>
 - `policy/smoke_local.py --entry policy/act_policy.py`: mock server on the real proto, 19-dim,
   no NaN, no out-of-range values, one forward per 10 steps → **PASS**.
 - `policy/act_selfcheck.py`: real frames, latency and per-channel MAE as in §3.
-- `pytest tests`: 45 pass (17 of them ACT-specific, including 8 for the base-pose compensation),
+- `pytest tests`: 48 pass (20 of them ACT-specific, including 8 for the base-pose compensation,
+  3 for the base pin),
   ruff clean.
 - Attempt-1 replay path re-run after the shared `smoke_local.py` edit: still **PASS**.
 
@@ -149,8 +174,9 @@ docker run --rm --network <evaluator-network> -e ECM27_EVAL_ENDPOINT=<host:port>
   live possibility; a crash or an illegal action is not, within what we could measure.
 - No fine-tuning. With no GPU and no simulator, "we improved the weights" would be unverifiable,
   so it was not attempted.
-- The base channels carry small non-zero residuals (max 0.31, mean 0.039). Left as-is rather than
-  clipped, because clipping would substitute an unverified behaviour for the checkpoint's own.
+- The base channels are zeroed by default (§2.2). The justification is 227/227 successful demos,
+  not a simulation result; it is a correction back to the demonstrated distribution, not a policy
+  improvement.
 - No `delta_*` numbers appear anywhere in this package. The Data Rx ledger's calibration
   statistics remain `null` — nothing has been settled, and writing `0` would be a fake measurement.
 

@@ -18,10 +18,17 @@
    `eef_pos` 是世界轴坐标，用两臂位置对锚点模板做 2D 刚体配准即可精确反解 (dx,dy,dθ)，
    再把动作逆变换回当前底座。实测反解残差 0.000 mm、注入 ±10 cm/±10° 偏移还原误差
    ≤0.0012 mm；若底座没被偏移，补偿量恰为 0，是严格 no-op。门控见文件头常量。
+6. **底盘钉死（默认开，`ECM27_BASE_PIN=0` 可关）。** 检查点给的底盘三通道是分布外的：把它的
+   预测按 0.02 s 积分，一条 140 s 的演示会净漂 **2.94 m / 2.66 rad**（单通道 |v| 最大 0.75），
+   而 227 条**成功**演示里底盘净位移中位 2.2 cm、最大 5.5 cm、|v| 最大 0.024——也就是说
+   任务不需要底盘动，模型却会把它开走（官方把 vx/vy/wz 直接 `write_root_velocity_to_sim`，
+   不是轮子软约束）。所以默认把 16:19 三通道置零：既对齐演示分布，也让第 5 点的首帧底座
+   估计在整个 episode 内保持有效。
 
 已知边界：检查点是在**底座完全不动**的演示上训的（227 条底座位姿 std 全 0），而评测每局
 ±0.10 m / ±10° 随机。第 5 点只把「几何对齐」这件事补上了，策略对偏移后画面的鲁棒性本身
-没有被验证——这一层只有官方评测能回答；本文件不做任何分数承诺。
+没有被验证；第 6 点让底盘不动，是让「底座偏移」在全过程只有一个未知量。这两层都只有官方
+评测能回答，本文件不做任何分数承诺。
 """
 
 from __future__ import annotations
@@ -247,6 +254,13 @@ class ACTRuntime:
         self.base_resid: dict[int, float] = {}
         self.base_applied = 0
         self.base_skipped = 0
+        # 底盘钉死：检查点的底盘三通道是分布外噪声，默认置零（见模块 docstring 第 6 点）
+        self.base_pin = os.environ.get("ECM27_BASE_PIN", "1") not in (
+            "0",
+            "off",
+            "false",
+            "False",
+        )
 
     # --- 观测 → 网络输入 -------------------------------------------------
     def _obs_tensor(self, obs: dict, key: str):
@@ -331,6 +345,10 @@ class ACTRuntime:
             row = self.chunk[i][min(p, len(self.chunk[i]) - 1)]
             self.ptr[i] = p + 1
             row19 = wheels_to_base(row)
+            if self.base_pin:
+                # 演示里底盘净位移中位 2.2 cm、|v| 最大 0.024；检查点会把它开走 2.94 m。
+                # 直接置零：与成功演示的分布一致，也让首帧底座估计在整个 episode 内有效。
+                row19[16:19] = 0.0
             delta = self.base_delta.get(i)
             if delta is not None:
                 row19 = apply_base_fix(row19, *delta)
@@ -358,6 +376,7 @@ class ACTRuntime:
                 out["base_fix_deg"] = round(
                     float(np.degrees(np.median([th for _, th in est]))), 2
                 )
+        out["base_pin"] = self.base_pin
         return out
 
 
@@ -373,6 +392,7 @@ def main() -> int:
         f"[act-policy] endpoint={endpoint} ckpt={ckpt} reuse={reuse}"
         f" chunk={runtime.cfg.chunk_size} action_dim={runtime.action_dim}"
         f" base_fix={runtime.base_fix}"
+        f" base_pin={runtime.base_pin}"
         f" cameras={[k.split('.')[-1] for k in runtime.img_keys]}",
         flush=True,
     )
