@@ -18,9 +18,15 @@ import numpy as np
 
 LOGGER = logging.getLogger(__name__)
 
-ROOT = Path(sys.argv[1] if len(sys.argv) > 1 else r"F:\sea_data\ecm2027\Roco_ChamberTask_LeRobot_v30")
-OUT = Path(sys.argv[2] if len(sys.argv) > 2 else Path(__file__).parent / "mean_traj.npz")
-N = int(sys.argv[3]) if len(sys.argv) > 3 else 900
+# 参数只在 main() 里解析：import 时读 sys.argv 会把 pytest 的参数当路径/步数。
+DEFAULT_ROOT = r"F:\sea_data\ecm2027\Roco_ChamberTask_LeRobot_v30"
+DEFAULT_OUT = Path(__file__).parent / "mean_traj.npz"
+DEFAULT_N = 900
+
+
+def _positional(argv: list[str]) -> list[str]:
+    """位置参数只认 root/out/N；`--keep-base` 这类旗标不算。"""
+    return [a for a in argv if not a.startswith("--")]
 
 
 def load_actions(inst: Path) -> np.ndarray | None:
@@ -79,10 +85,14 @@ def fps_of(inst: Path) -> float:
 
 
 def main() -> int:
-    insts = sorted([d for d in ROOT.rglob("file-000.parquet") if (d.parent.parent.name == "data")])
+    pos = _positional(sys.argv[1:])
+    root = Path(pos[0]) if len(pos) > 0 else Path(DEFAULT_ROOT)
+    out = Path(pos[1]) if len(pos) > 1 else DEFAULT_OUT
+    n = int(pos[2]) if len(pos) > 2 else DEFAULT_N
+    insts = sorted([d for d in root.rglob("file-000.parquet") if (d.parent.parent.name == "data")])
     dirs = sorted({p.parent.parent.parent for p in insts})
     print("instances", len(dirs))
-    acc = np.zeros((N, 19), dtype=np.float64)
+    acc = np.zeros((n, 19), dtype=np.float64)
     used = 0
     durations = []
     for d in dirs:
@@ -95,7 +105,7 @@ def main() -> int:
         a19 = to_19(a)
         a19[:, 3:7] = norm_quat(a19[:, 3:7])
         a19[:, 10:14] = norm_quat(a19[:, 10:14])
-        idx = np.linspace(0, len(a19) - 1, N)
+        idx = np.linspace(0, len(a19) - 1, n)
         lo = np.floor(idx).astype(int)
         hi = np.minimum(lo + 1, len(a19) - 1)
         frac = (idx - lo)[:, None]
@@ -115,12 +125,12 @@ def main() -> int:
     else:
         base_note = "kept"
     traj[:, 16:19] = np.clip(traj[:, 16:19], -10, 10)
-    duration_s = float(np.median(durations)) if durations else float(N) / 30.0
-    np.savez_compressed(OUT, traj=traj.astype(np.float32),
-                        n_episodes=np.array([used]), n_steps=np.array([N]),
+    duration_s = float(np.median(durations)) if durations else float(n) / 30.0
+    np.savez_compressed(out, traj=traj.astype(np.float32),
+                        n_episodes=np.array([used]), n_steps=np.array([n]),
                         duration_s=np.array([duration_s], dtype=np.float64))
     steps_at_50hz = round(duration_s / 0.02)
-    print("saved", OUT, traj.shape, "used", used, "| base", base_note)
+    print("saved", out, traj.shape, "used", used, "| base", base_note)
     print(f"duration median {duration_s:.2f} s -> {steps_at_50hz} 控制步 @0.02 s"
           f"（旧口径 10500 步 = 210.0 s，慢 {210.0 / max(duration_s, 1e-6) - 1:.0%}）")
     print("duration range", round(min(durations), 2) if durations else None,

@@ -20,9 +20,24 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(sys.argv[1] if len(sys.argv) > 1 else r"F:\sea_data\ecm2027\Roco_ChamberTask_LeRobot_v30")
-OUT = Path(sys.argv[2] if len(sys.argv) > 2 else Path(__file__).parent / "mean_traj.npz")
-N = int(sys.argv[3]) if len(sys.argv) > 3 else 900
+# 参数只在 main() 里解析：import 时读 sys.argv 会在 pytest 下把测试参数当成路径/步数，
+# 三参以上直接 ValueError（曾被 `pytest --tb=short` 触发收集失败）。
+DEFAULT_ROOT = r"F:\sea_data\ecm2027\Roco_ChamberTask_LeRobot_v30"
+DEFAULT_OUT = Path(__file__).parent / "mean_traj.npz"
+DEFAULT_N = 900
+
+
+def _positional(argv: list[str]) -> list[str]:
+    """只留位置参数（root/out/N）；`--pool <path>` 这种成对旗标连同取值一起丢掉。"""
+    out: list[str] = []
+    i = 0
+    while i < len(argv):
+        if argv[i].startswith("--"):
+            i += 2 if argv[i] == "--pool" else 1
+            continue
+        out.append(argv[i])
+        i += 1
+    return out
 
 
 def pool_names(card_path: str) -> set[str] | None:
@@ -52,8 +67,9 @@ def _unit(x: np.ndarray) -> np.ndarray:
     return x / n
 
 
-def resample(a: np.ndarray, n: int = N) -> np.ndarray:
+def resample(a: np.ndarray, n: int | None = None) -> np.ndarray:
     """按帧索引线性重采样到 n 步：铺满整条，而不是只取开头。"""
+    n = DEFAULT_N if n is None else n
     idx = np.linspace(0, len(a) - 1, n)
     lo = np.floor(idx).astype(int)
     hi = np.minimum(lo + 1, len(a) - 1)
@@ -86,8 +102,12 @@ def _load(path: Path) -> tuple[np.ndarray, int] | None:
 
 
 def main() -> int:
+    pos = _positional(sys.argv[1:])
+    root = Path(pos[0]) if len(pos) > 0 else Path(DEFAULT_ROOT)
+    out = Path(pos[1]) if len(pos) > 1 else DEFAULT_OUT
+    n = int(pos[2]) if len(pos) > 2 else DEFAULT_N
     allow = pool_names(_arg("--pool", ""))
-    insts = sorted({p.parent.parent.parent for p in ROOT.rglob("file-000.parquet")
+    insts = sorted({p.parent.parent.parent for p in root.rglob("file-000.parquet")
                     if p.parent.parent.name == "data"})
     if allow:
         insts = [d for d in insts if d.name in allow] or insts
@@ -111,7 +131,7 @@ def main() -> int:
         a19 = to_19(a)
         a19[:, 3:7] = _unit(a19[:, 3:7])
         a19[:, 10:14] = _unit(a19[:, 10:14])
-        trajs.append(resample(a19))
+        trajs.append(resample(a19, n))
         names.append(d.name)
         durs.append(rows / fps)
     if not trajs:
@@ -127,11 +147,11 @@ def main() -> int:
     # 底盘通道归零：reset 锚点固定、任务是原地操作；单条演示的轮速也会积出净位移。
     traj[:, 16:19] = 0.0
     duration_s = float(durs[k])
-    np.savez_compressed(OUT, traj=traj.astype(np.float32),
-                        n_episodes=np.array([len(trajs)]), n_steps=np.array([N]),
+    np.savez_compressed(out, traj=traj.astype(np.float32),
+                        n_episodes=np.array([len(trajs)]), n_steps=np.array([n]),
                         duration_s=np.array([duration_s], dtype=np.float64),
                         pick=np.array(["medoid"]), source=np.array([names[k]]))
-    print("saved", OUT, traj.shape, "| used", len(trajs), "| source", names[k])
+    print("saved", out, traj.shape, "| used", len(trajs), "| source", names[k])
     print(f"duration {duration_s:.2f} s -> {round(duration_s / 0.02)} 控制步 @0.02 s")
     print(json.dumps({"mean_abs_step_16": float(np.abs(np.diff(traj[:, :16], axis=0)).mean()),
                       "grip_binary_share": float((traj[:, 14:16] > 0.5).mean()),
