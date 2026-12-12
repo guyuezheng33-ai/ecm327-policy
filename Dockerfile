@@ -1,45 +1,27 @@
-# 有训练的提交镜像：官方 ACT 基线检查点（checkpoint-40000）+ CPU 推理
-# 构建（本机无 docker，实际由 .github/workflows/build-act-image.yml 在 amd64 runner 上构建）：
-#   docker buildx build --platform linux/amd64 -f Dockerfile.act -t ghcr.io/<owner>/ecm327-policy-act:latest .
-#
-# 与 Dockerfile（回放版）的关系：回放版原样保留，这个是并行的第二个可交付件。
-# 权重不进 git：构建前把 checkpoint-40000/pretrained_model 放到 ./act_ckpt（CI 里由 workflow 下载）。
+# 探路提交镜像：零训练、纯 numpy、离线可跑
+# 构建：docker buildx build --platform linux/amd64 -t ghcr.io/<owner>/ecm327-policy:latest .
+# 构建上下文为本仓库根目录（Dockerfile 与 robofinals/、policy/ 同级）。
 FROM python:3.12-slim
 
 ENV PYTHONPATH=/app \
     PYTHONUNBUFFERED=1 \
-    ECM27_ACT_CKPT=/app/act_ckpt \
-    ECM27_ACT_REUSE=auto \
-    OMP_NUM_THREADS=4 \
-    MPLBACKEND=Agg
+    ECM27_MEAN_TRAJ=/app/policy/mean_traj.npz
+# 回放步数不写死：镜像启动时按 npz 里的 duration_s ÷ 0.02 s 控制步算出来
+# （ECM27_TOTAL_STEPS 只作为临时覆盖手段，不设即按官方控制步对齐）。
+# 位姿纠偏默认关闭（ECM27_TRACK 不设即 0），理由见 policy/tracking.py：
+# 数据集里 obs 的 eef 位姿与 19 维动作位姿不同框，纠偏会推错方向。
 
 WORKDIR /app
 
-# torch 走 CPU 轮子（cu 版镜像会多几个 GB 且评测机不一定有卡）；lerobot 只用它的 ACT 实现。
-RUN python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
-        torch==2.11.0 torchvision==0.26.0 \
- && python -m pip install --no-cache-dir \
-        "lerobot==0.6.1" \
-        "grpcio==1.85.3" "protobuf==7.36.2" "numpy==2.2.6" \
-        "opencv-python-headless==4.13.0.92" "safetensors==0.8.0"
+# 版本与官方 examples/policy_docker/Dockerfile 保持一致，避免评测机侧 protobuf 不兼容
+RUN python -m pip install --no-cache-dir \
+    grpcio==1.85.3 protobuf==7.36.2 numpy==2.3.1
 
 COPY robofinals /app/robofinals
 COPY policy /app/policy
-COPY act_ckpt /app/act_ckpt
 
-# 启动前自检：权重、归一化统计量、动作维度、19 维输出都要对；错一个就别开跑。
-RUN python - <<'PY'
-import os, sys
-import numpy as np
-sys.path.insert(0, "/app")
-from policy.act_policy import ACTRuntime, wheels_to_base, sanitize
-rt = ACTRuntime(os.environ["ECM27_ACT_CKPT"], reuse=os.environ.get("ECM27_ACT_REUSE", "auto"))
-assert rt.action_dim == 20, rt.action_dim
-assert rt.cfg.chunk_size >= rt.reuse, (rt.cfg.chunk_size, rt.reuse)
-row = sanitize(wheels_to_base(np.arange(20, dtype=np.float32)))
-assert row.shape == (19,), row.shape
-assert np.all(np.isfinite(row))
-print("act ckpt ok:", rt.cfg.chunk_size, rt.action_dim, "reuse", rt.reuse)
-PY
+RUN python -c "import numpy as np, sys; d=np.load('/app/policy/mean_traj.npz'); print('traj', d['traj'].shape, d['traj'].dtype); sys.exit(0 if d['traj'].shape[1]==19 else 1)" \
+ && python -c "import sys, policy.tracking as t; print('tracking gains', t.GAIN_POS, t.GAIN_ROT); sys.exit(0 if (t.GAIN_POS, t.GAIN_ROT)==(0.0, 0.0) else 1)" \
+ && python -c "import policy.mean_policy as m; print('policy ok', m.MeanTrajectoryPolicy)"
 
-ENTRYPOINT ["python", "-u", "/app/policy/act_policy.py"]
+ENTRYPOINT ["python", "-u", "/app/policy/mean_policy.py"]

@@ -9,7 +9,7 @@ FROM python:3.12-slim
 ENV PYTHONPATH=/app \
     PYTHONUNBUFFERED=1 \
     ECM27_ACT_CKPT=/app/act_ckpt \
-    ECM27_ACT_REUSE=auto \
+    ECM27_ACT_REUSE=10 \
     OMP_NUM_THREADS=4 \
     MPLBACKEND=Agg
 
@@ -33,7 +33,7 @@ import os, sys
 import numpy as np
 sys.path.insert(0, "/app")
 from policy.act_policy import ACTRuntime, wheels_to_base, sanitize
-rt = ACTRuntime(os.environ["ECM27_ACT_CKPT"], reuse=os.environ.get("ECM27_ACT_REUSE", "auto"))
+rt = ACTRuntime(os.environ["ECM27_ACT_CKPT"], reuse=int(os.environ["ECM27_ACT_REUSE"]))
 assert rt.action_dim == 20, rt.action_dim
 assert rt.cfg.chunk_size >= rt.reuse, (rt.cfg.chunk_size, rt.reuse)
 row = sanitize(wheels_to_base(np.arange(20, dtype=np.float32)))
