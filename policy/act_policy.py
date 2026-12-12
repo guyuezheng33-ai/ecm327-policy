@@ -33,6 +33,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 import time
@@ -51,6 +52,33 @@ BASE_LIMIT = 10.0
 
 DEFAULT_CKPT = "/app/act_ckpt"
 DEFAULT_REUSE = 10
+
+# --- 时间预算（`ECM27_ACT_REUSE=auto`，默认 auto） -------------------------------
+# 评测是「一个策略进程 + N 个并行 env」：每次 Step 要对所有 env 各出 1 条动作，
+# 所以真正的成本 = 一次 forward(batch=N) / reuse。官方每局 900 s 仿真、墙钟上限 300 min，
+# 即必须在 1/20 实时内跑完 45,000 个控制步。
+# 本机实测（reuse=10、4 线程、F:\sea_data\ecm27_eval\latency_probe.json）：
+#   N=1  forward 0.20 s → 每步 20 ms → 45,000 步 = 0.25 h（安全）
+#   N=20 forward 2.93 s → 每步 293 ms → 45,000 步 = 3.66 h（只剩 1.37× 余量，慢一档就超）
+# 所以默认按实测前向耗时自动抬高 reuse：把预计墙钟压到预算的 50% 以内。
+# 机器够快时它停在 10（与原来完全一致），机器偏慢时它救的是整局被截断。
+EPISODE_STEPS = 45000
+BUDGET_S = 18000.0
+BUDGET_SAFETY = 0.5
+REUSE_MAX = 100
+
+
+def budget_reuse(
+    forward_s: float,
+    steps: int = EPISODE_STEPS,
+    budget_s: float = BUDGET_S,
+    safety: float = BUDGET_SAFETY,
+    lo: int = DEFAULT_REUSE,
+    hi: int = REUSE_MAX,
+) -> int:
+    """按测到的单次前向耗时，算「不超时」所需的最小 reuse（越小越贴近闭环）。"""
+    allow = max(budget_s * safety / max(steps, 1), 1e-6)
+    return int(min(max(math.ceil(forward_s / allow), lo), hi))
 
 # --- 底座偏移补偿（`ECM27_BASE_FIX`，默认开） ---------------------------------
 # 官方每局把底座在锚点上随机重采样（chamber_service_task.py @ 2026-11-27）：
@@ -214,7 +242,7 @@ class ACTRuntime:
     """把检查点包装成「观测进、19 维动作出」，内部按环境维护动作分块。"""
 
     def __init__(
-        self, ckpt: str = DEFAULT_CKPT, reuse: int = DEFAULT_REUSE, threads: int = 0
+        self, ckpt: str = DEFAULT_CKPT, reuse: int | str = DEFAULT_REUSE, threads: int = 0
     ):
         from lerobot.policies.act.modeling_act import ACTPolicy
         from safetensors.torch import load_file as st_load
@@ -227,7 +255,14 @@ class ACTRuntime:
         self.policy.eval()
         self.policy.to("cpu")
         self.cfg = self.policy.config
-        self.reuse = max(1, int(reuse))
+        # reuse 可以是数字，也可以是 "auto"：auto 起手 10，之后按实测前向耗时只向上抬
+        self.auto_reuse = isinstance(reuse, str) and reuse.strip().lower() in (
+            "auto",
+            "",
+            "0",
+        )
+        self.reuse = DEFAULT_REUSE if self.auto_reuse else max(1, int(reuse))
+        self.reuse_changes: list[tuple[int, int, float]] = []
         self.action_dim = int(self.cfg.output_features["action"].shape[0])
 
         stats_path = os.path.join(
@@ -288,16 +323,33 @@ class ACTRuntime:
 
     def _forward(self, obs_list: list[dict]) -> list[np.ndarray]:
         keys = ["observation.state"] + list(self.img_keys)
+        t0 = time.perf_counter()
         batch = {
             k: torch.cat([self._obs_tensor(o, k) for o in obs_list], dim=0)
             for k in keys
         }
-        t0 = time.perf_counter()
         raw = self.policy.predict_action_chunk(batch)  # [B, chunk, 20]，归一化空间
-        self.forward_s.append(time.perf_counter() - t0)
+        elapsed = time.perf_counter() - t0
+        self.forward_s.append(elapsed)
         self.calls += 1
+        self._adapt_reuse(elapsed)
         acts = raw.float() * self.ac_std + self.ac_mean  # 反归一化
         return [acts[i].cpu().numpy().astype(np.float32) for i in range(acts.shape[0])]
+
+    def _adapt_reuse(self, elapsed: float) -> None:
+        """auto 模式：前向太慢就把 reuse 抬到「墙钟预算 50%」以内；只升不降，避免抖动。"""
+        if not self.auto_reuse:
+            return
+        cap = min(REUSE_MAX, int(self.cfg.chunk_size))
+        need = budget_reuse(elapsed, hi=cap)
+        if need > self.reuse:
+            self.reuse_changes.append((self.reuse, need, round(elapsed, 4)))
+            print(
+                f"[act-policy] reuse {self.reuse} -> {need}"
+                f" (forward {elapsed * 1000:.0f} ms, cap {cap})",
+                flush=True,
+            )
+            self.reuse = need
 
     # --- 对外接口 --------------------------------------------------------
     def reset(self, env_index: int) -> None:
@@ -412,6 +464,9 @@ class ACTRuntime:
                     float(np.degrees(np.median([th for _, th in est]))), 2
                 )
         out["base_pin"] = self.base_pin
+        if self.auto_reuse:
+            out["reuse"] = self.reuse
+            out["reuse_changes"] = len(self.reuse_changes)
         if self.holds:
             out["holds"] = self.holds
         return out
@@ -419,9 +474,17 @@ class ACTRuntime:
 
 def main() -> int:
     ckpt = os.environ.get("ECM27_ACT_CKPT", DEFAULT_CKPT)
-    reuse = int(os.environ.get("ECM27_ACT_REUSE", str(DEFAULT_REUSE)))
+    reuse_env = os.environ.get("ECM27_ACT_REUSE", "auto").strip()
+    reuse: int | str = reuse_env if reuse_env.lower() in ("auto", "") else int(reuse_env)
     threads = int(os.environ.get("ECM27_ACT_THREADS", "0"))
-    endpoint = os.environ["ECM27_EVAL_ENDPOINT"]
+    endpoint = os.environ.get("ECM27_EVAL_ENDPOINT")
+    if not endpoint:
+        print(
+            "[act-policy] ECM27_EVAL_ENDPOINT is not set: the evaluator must pass the"
+            " simulator host:port (e.g. -e ECM27_EVAL_ENDPOINT=simulator:50000)",
+            flush=True,
+        )
+        return 2
     timeout = 300 * 60
 
     runtime = ACTRuntime(ckpt, reuse, threads)

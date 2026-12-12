@@ -341,3 +341,16 @@ def test_runtime_skips_fix_when_first_frame_is_terminal():
     assert rt.base_applied == 1
     rt.reset(0)
     assert 0 not in rt.base_delta
+
+
+def test_budget_reuse_clamps_and_scales():
+    """auto reuse：快机器停在 10，慢机器按墙钟预算往上抬，且不超过 chunk 上限。"""
+    from policy.act_policy import REUSE_MAX, budget_reuse
+
+    assert budget_reuse(0.20) == 10          # 0.2 s/次 → 刚好 20 ms/步，不动
+    assert budget_reuse(0.001) == 10         # 极快也不低于 10
+    assert budget_reuse(2.93) == 15          # 20 env 实测值 → 抬到 15（3.66 h → 2.44 h）
+    assert budget_reuse(10.0) == 50
+    assert budget_reuse(1e3) == REUSE_MAX    # 再慢也封顶
+    assert budget_reuse(2.93, hi=20) == 15   # 与 chunk 上限取小
+    assert budget_reuse(50.0, hi=20) == 20
